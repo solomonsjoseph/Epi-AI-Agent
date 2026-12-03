@@ -2371,7 +2371,9 @@ class ReportAgentApiRuntime:
             thread_id = identity
         limits = self.attachment_store.limits
         if deidentified is True:
-            data = sum(1 for name, _mime, _content in uploads if name in (deidentification or {}))
+            # without the checker's per-file record every file counts as a data table (fail closed)
+            data = (sum(1 for name, _mime, _content in uploads if name in deidentification)
+                    if deidentification is not None else len(uploads))
             problem = file_count_problem(0, data, len(uploads) - data, limits)
         else:
             problem = file_count_problem(len(uploads), 0, 0, limits)

@@ -666,24 +666,26 @@ def _many_members(count: int) -> list[tuple[str, str, bytes]]:
 
 
 @pytest.mark.parametrize(
-    "limits, members, code",
+    "limits, members, code, counts",
     [
-        (AttachmentLimits(), _many_members(26), "TOO_MANY_FILES"),
-        (AttachmentLimits(max_gate_data_files=3), _many_members(4), "TOO_MANY_FILES"),
-        (AttachmentLimits(max_bytes=len(DATASET) - 1), MEMBERS, "FILE_TOO_LARGE"),
+        (AttachmentLimits(), _many_members(26), "TOO_MANY_FILES", "26 checked data tables, 25 allowed"),
+        (AttachmentLimits(max_gate_data_files=3), _many_members(4), "TOO_MANY_FILES", "4 checked data tables, 3 allowed"),
+        (AttachmentLimits(max_bytes=len(DATASET) - 1), MEMBERS, "FILE_TOO_LARGE", ""),
         (
             AttachmentLimits(
                 max_message_bytes=len(DATASET) + len(DICTIONARY) + len(FORM_PDF) - 1
             ),
             MEMBERS,
             "MESSAGE_ATTACHMENTS_TOO_LARGE",
+            "",
         ),
     ],
 )
-def test_plug_over_cap_manifest_is_not_fetched(limits, members, code: str) -> None:
+def test_plug_over_cap_manifest_is_not_fetched(limits, members, code: str, counts: str) -> None:
     plug = FakePlug(members)
     detail = _refused(plug, FakeRuntime(attachment_limits=limits))
     assert detail.startswith(code)
+    assert counts in detail  # the refusal states found and allowed
     assert not plug.archive_requested
 
 
@@ -1565,7 +1567,7 @@ def test_not_required_and_unconfigured_is_unchanged() -> None:
     assert runtime.staged == [(THREAD_ID, [("study.csv", "text/csv", b"a,b\n1,2\n")])]
 
 
-def test_only_checked_data_tables_count_against_the_data_cap() -> None:
+def test_only_checked_data_tables_count_against_the_data_cap(monkeypatch) -> None:
     """Issue 89: 10 data tables, 10 forms and a dictionary (21 files) fit; 26 data tables do not;
     the checker's other files have their own cap of 50."""
     from utils.attachment_artifacts import GATE_CONTEXT_FILES, AttachmentError, validate_message_attachment_limits
@@ -1585,3 +1587,7 @@ def test_only_checked_data_tables_count_against_the_data_cap() -> None:
     plain = [{"byte_size": 1} for _ in range(limits.max_files_per_message + 1)]
     with pytest.raises(AttachmentError):
         validate_message_attachment_limits(plain, limits)
+    # the setting is kept within 1..100: the checker reads 0 as "not sent" and clamps above 100
+    for raw, kept in (("0", 1), ("-5", 1), ("250", 100), ("25", 25)):
+        monkeypatch.setenv("REPORT_AGENT_ATTACHMENT_MAX_GATE_DATA_FILES", raw)
+        assert AttachmentLimits.from_env().max_gate_data_files == kept

@@ -156,7 +156,10 @@ both ways):
   contract mismatch.
 - App to plug, after `ready`: `{type: "file", contract, thread_id, caps, file}`.
   `caps` holds this app's limits: `max_files`, `max_file_bytes`,
-  `max_total_bytes`, `max_table_rows`, `max_table_columns`, `max_table_cells`.
+  `max_total_bytes`, `max_table_rows`, `max_table_columns`, `max_table_cells`,
+  `max_data_files`. Only the checker's data tables count against
+  `max_data_files` (`REPORT_AGENT_ATTACHMENT_MAX_GATE_DATA_FILES`, default 25,
+  1 to 100); its dictionaries, forms and package description ride along, up to 50.
 - A handle matches `^[A-Za-z0-9_-]{16,128}$`.
 
 App server and plug (`Authorization: Bearer {secret}`, `X-Gate-Contract: 4`,

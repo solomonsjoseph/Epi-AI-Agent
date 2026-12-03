@@ -95,9 +95,10 @@ class AttachmentLimits:
     @classmethod
     def from_env(cls) -> "AttachmentLimits":
         return cls(
-            max_gate_data_files=int(
+            # 1..100: the checker reads 0 as "not sent" and clamps above 100
+            max_gate_data_files=min(100, max(1, int(
                 os.getenv("REPORT_AGENT_ATTACHMENT_MAX_GATE_DATA_FILES", "25")
-            ),
+            ))),
             max_bytes=int(
                 os.getenv("REPORT_AGENT_ATTACHMENT_MAX_BYTES", "52428800")
             ),

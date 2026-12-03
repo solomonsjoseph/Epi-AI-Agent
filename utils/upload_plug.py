@@ -369,14 +369,19 @@ def _check_manifest(
     if not isinstance(entries, list) or not entries:
         raise UploadPlugError("PLUG_REJECTED", "the upload plug returned no files")
     if max_data_files is None:
-        over = len(entries) > max_files
+        over = f"{len(entries)} files, {max_files} allowed" if len(entries) > max_files else None
     else:
         # only data tables count against the data cap (contract 4, optional max_data_files);
         # dictionaries, forms and the package description against the checker's own cap
         data = sum(1 for e in entries if isinstance(e, dict) and str(e.get("path", "")).startswith("dataset/"))
-        over = data > max_data_files or len(entries) - data > GATE_CONTEXT_FILES
+        if data > max_data_files:
+            over = f"{data} checked data tables, {max_data_files} allowed"
+        elif len(entries) - data > GATE_CONTEXT_FILES:
+            over = f"{len(entries) - data} checked dictionary and form files, {GATE_CONTEXT_FILES} allowed"
+        else:
+            over = None
     if over:
-        raise UploadPlugError("TOO_MANY_FILES", "the prepared upload exceeds the attachment count limit")
+        raise UploadPlugError("TOO_MANY_FILES", f"the prepared upload exceeds the attachment count limit: {over}")
     checked: list[tuple[str, str, str, int, str]] = []
     paths: set[str] = set()
     total = 0

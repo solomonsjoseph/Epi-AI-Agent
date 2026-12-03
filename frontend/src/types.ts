@@ -174,6 +174,7 @@ export interface UploadPlugCaps {
   max_table_rows: number;
   max_table_columns: number;
   max_table_cells: number;
+  max_data_files: number;
 }
 
 export interface UploadPlugInfo {
