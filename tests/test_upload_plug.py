@@ -381,6 +381,7 @@ def test_plug_on_reports_origin_only() -> None:
             "max_table_rows": limits.max_table_rows,
             "max_table_columns": limits.max_table_columns,
             "max_table_cells": limits.max_table_cells,
+            "max_data_files": limits.max_gate_data_files,
         },
     }
 
@@ -667,7 +668,8 @@ def _many_members(count: int) -> list[tuple[str, str, bytes]]:
 @pytest.mark.parametrize(
     "limits, members, code",
     [
-        (AttachmentLimits(), _many_members(11), "TOO_MANY_FILES"),
+        (AttachmentLimits(), _many_members(26), "TOO_MANY_FILES"),
+        (AttachmentLimits(max_gate_data_files=3), _many_members(4), "TOO_MANY_FILES"),
         (AttachmentLimits(max_bytes=len(DATASET) - 1), MEMBERS, "FILE_TOO_LARGE"),
         (
             AttachmentLimits(
@@ -1561,3 +1563,25 @@ def test_not_required_and_unconfigured_is_unchanged() -> None:
     )
     assert response.status_code == 200
     assert runtime.staged == [(THREAD_ID, [("study.csv", "text/csv", b"a,b\n1,2\n")])]
+
+
+def test_only_checked_data_tables_count_against_the_data_cap() -> None:
+    """Issue 89: 10 data tables, 10 forms and a dictionary (21 files) fit; 26 data tables do not;
+    the checker's other files have their own cap of 50."""
+    from utils.attachment_artifacts import GATE_CONTEXT_FILES, AttachmentError, validate_message_attachment_limits
+
+    limits = AttachmentLimits()
+
+    def checked(data: int, other: int) -> list[dict]:
+        return ([{"deidentified": True, "deidentification": {}, "byte_size": 1} for _ in range(data)]
+                + [{"deidentified": True, "byte_size": 1} for _ in range(other)])
+
+    validate_message_attachment_limits(checked(10, 11), limits)
+    validate_message_attachment_limits(checked(25, GATE_CONTEXT_FILES), limits)
+    for data, other in ((26, 0), (1, GATE_CONTEXT_FILES + 1)):
+        with pytest.raises(AttachmentError) as caught:
+            validate_message_attachment_limits(checked(data, other), limits)
+        assert caught.value.code == "TOO_MANY_FILES"
+    plain = [{"byte_size": 1} for _ in range(limits.max_files_per_message + 1)]
+    with pytest.raises(AttachmentError):
+        validate_message_attachment_limits(plain, limits)
