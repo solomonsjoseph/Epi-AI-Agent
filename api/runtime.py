@@ -88,6 +88,7 @@ from utils.dataset_artifacts import (
 from utils.attachment_artifacts import (
     AttachmentError,
     LocalAttachmentStore,
+    file_count_problem,
     validate_message_attachment_limits,
 )
 from utils.attachment_readers import AttachmentReaderService
@@ -2369,10 +2370,17 @@ class ReportAgentApiRuntime:
             uploads = thread_id
             thread_id = identity
         limits = self.attachment_store.limits
-        if len(uploads) > limits.max_files_per_message:
+        if deidentified is True:
+            # without the checker's per-file record every file counts as a data table (fail closed)
+            data = (sum(1 for name, _mime, _content in uploads if name in deidentification)
+                    if deidentification is not None else len(uploads))
+            problem = file_count_problem(0, data, len(uploads) - data, limits)
+        else:
+            problem = file_count_problem(len(uploads), 0, 0, limits)
+        if problem is not None:
             raise AttachmentError(
                 "TOO_MANY_FILES",
-                "upload exceeds the configured attachment count limit",
+                f"upload exceeds the configured attachment count limit ({problem})",
             )
         if sum(len(content) for _filename, _mime, content in uploads) > (
             limits.max_message_bytes

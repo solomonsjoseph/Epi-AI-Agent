@@ -28,6 +28,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from utils.attachment_artifacts import GATE_CONTEXT_FILES
+
 CONTRACT_VERSION = "4"
 
 PLUG_URL_ENV = "REPORT_AGENT_UPLOAD_PLUG_URL"
@@ -284,6 +286,7 @@ def fetch_delivery(
     max_files: int,
     max_file_bytes: int,
     max_total_bytes: int,
+    max_data_files: int | None = None,
 ) -> PlugDelivery:
     """Pull the prepared study ZIP for ``handle``, verify it and unzip it in memory.
 
@@ -316,6 +319,7 @@ def fetch_delivery(
                 max_files=max_files,
                 max_file_bytes=max_file_bytes,
                 max_total_bytes=max_total_bytes,
+                max_data_files=max_data_files,
             )
             archive = _get_archive(
                 client, f"{base}/archive", headers, params, archive_size, archive_digest
@@ -357,14 +361,27 @@ def _check_manifest(
     max_files: int,
     max_file_bytes: int,
     max_total_bytes: int,
+    max_data_files: int | None = None,
 ) -> tuple[int, str, list[tuple[str, str, str, int, str]], tuple[int, str]]:
     """Return the archive size and hash, ``(path, name, mime, size, sha256)`` per member and the
     record's ``(size, sha256)``."""
     entries = manifest.get("members")
     if not isinstance(entries, list) or not entries:
         raise UploadPlugError("PLUG_REJECTED", "the upload plug returned no files")
-    if len(entries) > max_files:
-        raise UploadPlugError("TOO_MANY_FILES", "the prepared upload exceeds the attachment count limit")
+    if max_data_files is None:
+        over = f"{len(entries)} files, {max_files} allowed" if len(entries) > max_files else None
+    else:
+        # only data tables count against the data cap (contract 4, optional max_data_files);
+        # dictionaries, forms and the package description against the checker's own cap
+        data = sum(1 for e in entries if isinstance(e, dict) and str(e.get("path", "")).startswith("dataset/"))
+        if data > max_data_files:
+            over = f"{data} checked data tables, {max_data_files} allowed"
+        elif len(entries) - data > GATE_CONTEXT_FILES:
+            over = f"{len(entries) - data} checked dictionary and form files, {GATE_CONTEXT_FILES} allowed"
+        else:
+            over = None
+    if over:
+        raise UploadPlugError("TOO_MANY_FILES", f"the prepared upload exceeds the attachment count limit: {over}")
     checked: list[tuple[str, str, str, int, str]] = []
     paths: set[str] = set()
     total = 0

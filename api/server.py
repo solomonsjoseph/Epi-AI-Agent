@@ -69,6 +69,8 @@ class UploadPlugCaps(BaseModel):
     max_table_rows: int
     max_table_columns: int
     max_table_cells: int
+    # optional in contract 4: data tables only; the checker counts its other files itself
+    max_data_files: int
 
 
 class UploadPlugInfo(BaseModel):
@@ -476,6 +478,7 @@ def create_app(
                 max_table_rows=limits.max_table_rows,
                 max_table_columns=limits.max_table_columns,
                 max_table_cells=limits.max_table_cells,
+                max_data_files=limits.max_gate_data_files,
             ),
         )
 
@@ -503,6 +506,7 @@ def create_app(
                 max_files=limits.max_files_per_message,
                 max_file_bytes=limits.max_bytes,
                 max_total_bytes=limits.max_message_bytes,
+                max_data_files=limits.max_gate_data_files,
             )
         except UploadPlugError as exc:
             status_code = 502 if exc.code == "PLUG_UNREACHABLE" else 422

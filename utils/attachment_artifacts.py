@@ -88,10 +88,17 @@ class AttachmentLimits:
     max_table_rows: int = 100_000
     max_table_columns: int = 1_000
     max_table_cells: int = 1_000_000
+    # Upload checker deliveries: only its data tables count, against this cap; its
+    # dictionaries, forms and package description count against GATE_CONTEXT_FILES.
+    max_gate_data_files: int = 25
 
     @classmethod
     def from_env(cls) -> "AttachmentLimits":
         return cls(
+            # 1..100: the checker reads 0 as "not sent" and clamps above 100
+            max_gate_data_files=min(100, max(1, int(
+                os.getenv("REPORT_AGENT_ATTACHMENT_MAX_GATE_DATA_FILES", "25")
+            ))),
             max_bytes=int(
                 os.getenv("REPORT_AGENT_ATTACHMENT_MAX_BYTES", "52428800")
             ),
@@ -137,14 +144,39 @@ class AttachmentError(ValueError):
         super().__init__(message)
 
 
+# the upload checker's own cap on the files it delivers beside the data tables
+GATE_CONTEXT_FILES = 50
+
+
+def file_count_problem(
+    plain: int, gate_data: int, gate_context: int, limits: AttachmentLimits
+) -> str | None:
+    """Why a set of attachments is over the count caps, with the numbers, or None.
+    Plain uploads count against max_files_per_message as before; files the upload
+    checker delivered count by kind: data tables against max_gate_data_files, the rest
+    against GATE_CONTEXT_FILES."""
+    if plain > limits.max_files_per_message:
+        return f"{plain} files, {limits.max_files_per_message} allowed"
+    if gate_data > limits.max_gate_data_files:
+        return f"{gate_data} checked data tables, {limits.max_gate_data_files} allowed"
+    if gate_context > GATE_CONTEXT_FILES:
+        return f"{gate_context} checked dictionary and form files, {GATE_CONTEXT_FILES} allowed"
+    return None
+
+
 def validate_message_attachment_limits(
     manifests: list[dict[str, Any]],
     limits: AttachmentLimits,
 ) -> None:
-    if len(manifests) > limits.max_files_per_message:
+    checked = [m for m in manifests if m.get("deidentified") is True]
+    data = sum(1 for m in checked if isinstance(m.get("deidentification"), dict))
+    problem = file_count_problem(
+        len(manifests) - len(checked), data, len(checked) - data, limits
+    )
+    if problem is not None:
         raise AttachmentError(
             "TOO_MANY_FILES",
-            "message exceeds the configured attachment count limit",
+            f"message exceeds the configured attachment count limit ({problem})",
         )
     total_bytes = sum(
         size
