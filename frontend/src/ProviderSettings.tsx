@@ -146,7 +146,8 @@ function KeyRow({
       {canChange && isConfirmingRemove ? (
         <div className="provider-key-confirm" role="group" aria-labelledby={`${id}-confirm`}>
           <p id={`${id}-confirm`}>
-            Remove the saved key? {label} models stop working until you save a new key.
+            Remove the saved key? {label} models stop working until you save a new key. If no
+            other provider works, the app goes back to the setup page and an unsent draft is lost.
           </p>
           <button
             autoFocus

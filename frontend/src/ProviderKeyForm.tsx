@@ -143,6 +143,9 @@ export default function ProviderKeyForm({ provider, status, onSave, onChanged }:
   const keyInputRef = useRef<HTMLInputElement>(null);
   const regionSelectRef = useRef<HTMLSelectElement>(null);
   const savedRegion = status.bedrock.region;
+  // A region from the shell or the shared config file wins at the next start,
+  // so the form uses it as it is.
+  const isRegionLocked = status.bedrock.region_source === "environment" && savedRegion !== null;
   const regions =
     savedRegion && !BEDROCK_REGIONS.includes(savedRegion)
       ? [savedRegion, ...BEDROCK_REGIONS]
@@ -270,7 +273,12 @@ export default function ProviderKeyForm({ provider, status, onSave, onChanged }:
         <div className="provider-key-field">
           <label htmlFor={regionId}>AWS region of the key</label>
           <select
-            aria-describedby={fieldErrors.region ? regionErrorId : undefined}
+            aria-describedby={
+              [isRegionLocked ? `${regionId}-locked` : "", fieldErrors.region ? regionErrorId : ""]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
+            disabled={isRegionLocked}
             aria-invalid={fieldErrors.region ? "true" : "false"}
             id={regionId}
             name="region"
@@ -290,6 +298,12 @@ export default function ProviderKeyForm({ provider, status, onSave, onChanged }:
               </option>
             ))}
           </select>
+          {isRegionLocked ? (
+            <p className="provider-key-hint" id={`${regionId}-locked`}>
+              The region is set in the environment, so the key is checked for {savedRegion}.
+              Change the region where it is set.
+            </p>
+          ) : null}
           {fieldErrors.region ? (
             <p className="provider-key-error" id={regionErrorId}>
               <span aria-hidden="true">! </span>

@@ -475,6 +475,8 @@ export interface BedrockKeyStatus {
   region: string | null;
   state: ProviderState;
   source: KeySource;
+  // Absent from servers older than this field: treat as not locked.
+  region_source?: KeySource;
 }
 
 export interface KeyProviderStatus {

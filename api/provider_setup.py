@@ -194,6 +194,9 @@ class ProviderSetupController:
                 **bedrock,
                 "state": self._provider_state(bedrock["configured"], "bedrock"),
                 "source": self._source(BEDROCK_KEY_NAMES),
+                # A region from the shell or the shared config file is used
+                # as it is: the form shows it and cannot change it.
+                "region_source": self._source(("BEDROCK_REGION",)),
             },
             "providers": providers,
             "compatible": self._compatible_status(),

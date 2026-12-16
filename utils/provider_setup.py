@@ -172,37 +172,40 @@ class KeyStore(ABC):
         """Forget every name, so no stored value of it comes back at startup."""
 
     def source(self, environ: Mapping[str, str], names: Sequence[str]) -> KeySource:
-        """Say where the value in use for the first set name in ``names`` comes from.
+        """Say where the values in use for ``names`` come from, all names considered.
 
-        "app store" means this store holds that exact value, so this app may
-        replace or remove it. "environment" means it comes from somewhere the
-        app does not manage (the shell, which wins at startup, or the shared
-        config/app.env). A store that cannot be read counts as "app store": the
+        "app store" means this store holds the exact value of every set name,
+        so this app may replace or remove them. "environment" means at least
+        one set name comes from somewhere the app does not manage (the shell,
+        which wins at startup, or the shared config/app.env). "none" means no
+        name is set. A store that cannot be read counts as "app store": the
         save or remove then reports the real error.
         """
-        name, value = next(
-            (
-                (candidate, normalized)
-                for candidate in names
-                if (normalized := normalize_secret_input(str(environ.get(candidate, "") or "")))
-            ),
-            ("", ""),
-        )
-        if not value:
+        in_use = {
+            name: value
+            for name in names
+            if (value := normalize_secret_input(str(environ.get(name, "") or "")))
+        }
+        if not in_use:
             return "none"
         try:
-            stored = self.get(name)
+            held = all(self.get(name) == value for name, value in in_use.items())
         except (OSError, ValueError):
             return "app store"
-        return "app store" if stored == value else "environment"
+        return "app store" if held else "environment"
+
+    def held_names(self, environ: Mapping[str, str], names: Collection[str]) -> set[str]:
+        """The names in ``names`` whose value in use is the one this store holds."""
+        return {name for name in names if self.source(environ, (name,)) == "app store"}
 
 
 class DotenvKeyStore(KeyStore):
     """The project .env file, rewritten atomically and owner-only (mode 600).
 
-    ``remove`` also cleans the shared config/app.env, the other file read at
-    startup, so a removed key cannot come back after a restart. ``persist``
-    and ``remove_values`` are the file writers, replaceable in tests.
+    ``remove`` also strips this app's own copies from the shared
+    config/app.env (a value equal to the one removed from .env) and leaves
+    every other value there alone. ``persist`` and ``remove_values`` are the
+    file writers, replaceable in tests.
     """
 
     def __init__(
@@ -434,6 +437,16 @@ def verify_and_save_bedrock(
     """
     key = validate_bedrock_key(api_key)
     clean_region = validate_bedrock_region(region)
+    # A region the shell or config/app.env sets wins at the next start, so
+    # it is used as it is and never stored; another region is refused.
+    store_region = store.source(environ, (BEDROCK_REGION_ENV,)) != "environment"
+    if not store_region and clean_region != str(environ.get(BEDROCK_REGION_ENV, "")).strip():
+        raise ProviderSetupError(
+            "KEY_READ_ONLY",
+            "The region is set in the environment (your shell or the shared config file) as "
+            f"{str(environ.get(BEDROCK_REGION_ENV, '')).strip()}. Use that region, or change it there.",
+            "region",
+        )
     values = {BEDROCK_KEY_ENV: key, BEDROCK_REGION_ENV: clean_region}
     candidate = dict(environ) | values
     try:
@@ -455,8 +468,9 @@ def verify_and_save_bedrock(
         "or register a model in config/custom_models.json.",
     )
     replacing = _is_stored(store, BEDROCK_KEY_ENV)
-    _store_or_fail(store, values, "Amazon Bedrock")
-    environ.update(values)
+    stored_values = values if store_region else {BEDROCK_KEY_ENV: key}
+    _store_or_fail(store, stored_values, "Amazon Bedrock")
+    environ.update(stored_values)
     _log_key_change("Amazon Bedrock", "replaced" if replacing else "saved")
     return BedrockSetupResult(region=clean_region, profiles=profiles, prepared=prepared)
 
@@ -469,10 +483,13 @@ def remove_bedrock(
     """Forget the Bedrock key and region in the store, then in this process.
 
     The store goes first: if it cannot be written, the key stays in use and
-    the caller sees SAVE_FAILED.
+    the caller sees SAVE_FAILED. Only names whose value in use came from the
+    store leave this process; a token or region from the shell or the shared
+    config file stays.
     """
+    held = store.held_names(environ, BEDROCK_ENV_KEYS)
     _unstore_or_fail(store, set(BEDROCK_ENV_KEYS), "key")
-    for name in BEDROCK_ENV_KEYS:
+    for name in held:
         environ.pop(name, None)
     _log_key_change("Amazon Bedrock", "removed")
 
@@ -546,8 +563,10 @@ def remove_provider_key(
     """Forget an OpenAI, Anthropic or OpenRouter key in the store, then here."""
     label = _key_provider_label(provider)
     name = PROVIDER_API_KEY_ENVS[provider]
+    held = store.held_names(environ, (name,))
     _unstore_or_fail(store, {name}, "key")
-    environ.pop(name, None)
+    for held_name in held:
+        environ.pop(held_name, None)
     _log_key_change(label, "removed")
 
 

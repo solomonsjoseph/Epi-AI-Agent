@@ -3,12 +3,14 @@ from __future__ import annotations
 import argparse
 import getpass
 import ipaddress
+import logging
 import os
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from pathlib import Path
+from typing import TextIO
 
 from api.deployment import (
     native_checkpoint_db_path,
@@ -59,7 +61,6 @@ from utils.provider_setup import (
 from utils.provider_startup import (
     ProviderCredentialError,
     discover_openai_compatible_models,
-    verify_active_provider,
     verify_provider_credential,
 )
 
@@ -117,6 +118,25 @@ def ensure_guarded_python_acknowledgement(
 
     environ[GUARDED_PYTHON_ACK_ENV] = "1"
     persist_fn(project_root, {GUARDED_PYTHON_ACK_ENV: "1"})
+
+
+SETUP_LOGGER_NAME = "utils.provider_setup"
+
+
+def show_provider_setup_log_lines(stream: TextIO | None = None) -> None:
+    """Print the key change lines (provider and action, never the key) at INFO.
+
+    The app has no logging configuration, so without this the INFO lines of
+    utils.provider_setup are dropped. Nothing happens if that logger already
+    has a handler, so a later logging setup is never doubled.
+    """
+    logger = logging.getLogger(SETUP_LOGGER_NAME)
+    if logger.handlers:
+        return
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
 
 
 def load_startup_environment(
@@ -199,7 +219,7 @@ def _prompt_verified_builtin_key(
         except ProviderSetupError as error:
             output_fn(f"{label} API key validation failed: {error}")
             continue
-        output_fn(f"{label} API key verified and saved to .env.")
+        output_fn(f"{label} API key verified and saved.")
         return True
 
 
@@ -544,61 +564,6 @@ def configure_and_verify_providers(
         raise StartupConfigurationError(str(error)) from error
 
 
-def ensure_active_provider_credential(
-    *,
-    project_root: str | Path = PROJECT_ROOT,
-    environ: MutableMapping[str, str] = os.environ,
-    getpass_fn: Callable[[str], str] = getpass.getpass,
-    verifier: Callable[[str, str], None] = verify_active_provider,
-    persist: Callable[[str | Path, dict[str, str]], None] = persist_local_env_values,
-    output_fn: Callable[[str], None] = print,
-) -> None:
-    """Verify the legacy OpenAI-only startup configuration."""
-    provider = str(
-        environ.get("REPORT_AGENT_PROVIDER", "openai") or ""
-    ).strip().lower()
-    if provider != "openai":
-        raise StartupConfigurationError(
-            "Startup verification is not configured for the active provider."
-        )
-
-    saved_key = normalize_secret_input(environ.get("OPENAI_API_KEY", ""))
-    if saved_key:
-        try:
-            verifier(provider, saved_key)
-        except ProviderCredentialError as error:
-            output_fn(f"Saved OpenAI credential check failed: {error}")
-        else:
-            environ["OPENAI_API_KEY"] = saved_key
-            output_fn("OpenAI API key verified.")
-            return
-
-    while True:
-        try:
-            entered_key = normalize_secret_input(
-                getpass_fn("Paste your OpenAI API key (press Enter to continue): ")
-            )
-        except (EOFError, KeyboardInterrupt) as error:
-            raise StartupConfigurationError(
-                "OpenAI API key setup was cancelled."
-            ) from error
-        if not entered_key:
-            raise StartupConfigurationError(
-                "OpenAI API key setup was cancelled."
-            )
-
-        try:
-            verifier(provider, entered_key)
-        except ProviderCredentialError as error:
-            output_fn(f"OpenAI credential check failed: {error}")
-            continue
-
-        environ["OPENAI_API_KEY"] = entered_key
-        DotenvKeyStore(project_root, persist=persist).set({"OPENAI_API_KEY": entered_key})
-        output_fn("OpenAI API key verified and saved to .env.")
-        return
-
-
 def deployment_host(
     value: str,
     environ: Mapping[str, str] = os.environ,
@@ -770,6 +735,7 @@ def validate_startup(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    show_provider_setup_log_lines()
     try:
         validate_python_version()
         load_startup_environment()

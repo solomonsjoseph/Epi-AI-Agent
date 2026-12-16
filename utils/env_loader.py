@@ -156,11 +156,23 @@ def remove_saved_env_values(
     project_root: str | Path,
     keys: set[str],
 ) -> None:
-    """Remove selected assignments from both files load_app_environment reads.
+    """Remove ``keys`` from the project .env, and this app's copies in config/app.env.
 
-    The shared config/app.env is rewritten only when it holds one of the keys,
-    and otherwise stays untouched. It goes first: if .env then fails, the
-    value is still saved in .env and in use, as the caller reports.
+    The project .env always loses every assignment to ``keys``. The shared
+    config/app.env is not this app's file: it loses an assignment only where
+    its value equals the .env value being removed (a copy this app made), so
+    a different value someone set there stays. The .env goes first: if its
+    rewrite fails, config/app.env is left exactly as it was.
     """
-    _remove_assignments(app_env_path_for_project(project_root), keys, rewrite_unchanged=False)
+    local_path = local_env_path_for_project(project_root)
+    app_path = app_env_path_for_project(project_root)
+    local_values = dotenv_values(local_path) if local_path.exists() else {}
+    app_values = dotenv_values(app_path) if app_path.exists() else {}
+    our_copies = {
+        key
+        for key in keys
+        if app_values.get(key) is not None and app_values.get(key) == local_values.get(key)
+    }
     remove_local_env_values(project_root, keys)
+    if our_copies:
+        _remove_assignments(app_path, our_copies, rewrite_unchanged=False)

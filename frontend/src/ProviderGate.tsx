@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { Component, useCallback, useEffect, useId, useRef, useState } from "react";
+import type { ErrorInfo, ReactNode } from "react";
 import { providerErrorDetail } from "./ProviderKeyForm";
 import ProviderSettings from "./ProviderSettings";
 import type { ProviderApi } from "./ProviderSettings";
@@ -12,6 +12,59 @@ interface Props {
   // that opens the API key dialog; providerVersion goes up after each change
   // so the app reloads its model list without losing a draft or a conversation.
   renderApp: (sidebarFooter: ReactNode, providerVersion: number) => ReactNode;
+}
+
+const RESTART_LINE = "Restart the app to use the key menu.";
+
+// A server older than this page sends no providers or compatible lists;
+// rendering the key menu from that status would throw.
+export function hasKeyMenuStatus(status: ProviderStatus): boolean {
+  const value = status as Partial<ProviderStatus>;
+  return (
+    typeof value.providers === "object" &&
+    value.providers !== null &&
+    typeof value.compatible === "object" &&
+    value.compatible !== null
+  );
+}
+
+// Keeps a render error in the key menu from unmounting the chat.
+class KeyMenuBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    // Status data only; no key is ever part of what this menu renders.
+    console.error("The key menu failed to render.", error.name, info.componentStack);
+  }
+
+  render() {
+    return this.state.failed ? (
+      <p className="provider-key-error" role="alert">
+        The key menu could not be shown. {RESTART_LINE}
+      </p>
+    ) : (
+      this.props.children
+    );
+  }
+}
+
+function KeyMenu(props: Parameters<typeof ProviderSettings>[0]) {
+  if (!hasKeyMenuStatus(props.status)) {
+    return (
+      <p className="provider-key-error" role="alert">
+        {RESTART_LINE}
+      </p>
+    );
+  }
+  return (
+    <KeyMenuBoundary>
+      <ProviderSettings {...props} />
+    </KeyMenuBoundary>
+  );
 }
 
 function SetupPage({
@@ -35,7 +88,7 @@ function SetupPage({
         ) : (
           <p>No AI model is ready yet.</p>
         )}
-        <ProviderSettings api={apiClient} onChanged={onChanged} status={status} />
+        <KeyMenu api={apiClient} onChanged={onChanged} status={status} />
       </section>
     </main>
   );
@@ -161,7 +214,7 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
         {/* The list only exists while the dialog is open, so a typed key is
             dropped from memory when the dialog closes. */}
         {isDialogOpen ? (
-          <ProviderSettings
+          <KeyMenu
             api={apiClient}
             onChanged={changed}
             report={reportIfClosed}
