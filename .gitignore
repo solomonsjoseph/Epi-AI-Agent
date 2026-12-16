@@ -56,3 +56,7 @@ db_rag/benchmark/
 
 # Local model endpoint configuration (example stays committed).
 config/custom_models.json
+
+# Temporary scripts, logs and outputs (cleaned at session end).
+scratch/*
+!scratch/.gitkeep
