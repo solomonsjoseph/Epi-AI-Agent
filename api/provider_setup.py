@@ -9,11 +9,14 @@ from typing import Any
 from utils.env_loader import persist_local_env_values, remove_saved_env_values
 from utils.model_availability import (
     ModelAvailability,
+    ProviderEndpoint,
+    profile_endpoint,
     registered_model_profiles,
     replace_provider_models,
 )
 from utils.model_runtime_profiles import (
     ENABLED_CUSTOM_ENDPOINTS_ENV,
+    OPENROUTER_BASE_URL,
     PROVIDER_API_KEY_ENVS,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_OPENROUTER,
@@ -266,11 +269,27 @@ class ProviderSetupController:
             current = self._availability
 
             def prepare(candidate: Mapping[str, str]) -> ModelAvailability:
+                # Only the endpoint just checked becomes verified. A registered
+                # model with its own key name or base_url keeps the state
+                # startup gave it: still usable if it was, never newly usable.
+                checked = ProviderEndpoint(
+                    provider=provider,
+                    api_key_env=PROVIDER_API_KEY_ENVS[provider],
+                    base_url=OPENROUTER_BASE_URL if provider == PROVIDER_OPENROUTER else None,
+                )
                 profiles = {
                     model_id: profile
                     for model_id, profile in registered_model_profiles(candidate).items()
-                    if profile.provider == provider
+                    if profile.provider == provider and profile_endpoint(profile) == checked
                 }
+                profiles.update(
+                    {
+                        model_id: current.registered_profiles[model_id]
+                        for model_id in current.available_model_ids
+                        if current.registered_profiles[model_id].provider == provider
+                        and profile_endpoint(current.registered_profiles[model_id]) != checked
+                    }
+                )
                 return replace_provider_models(current, candidate, provider, profiles)
 
             result = verify_and_save_provider_key(
