@@ -241,6 +241,8 @@ def _safe_member_name(name: object) -> str:
     if (
         "/" in name
         or "\\" in name
+        # a drive or stream name on Windows; the passed-files ZIP refuses it, so refuse it here first
+        or ":" in name
         or name in {".", ".."}
         or name.startswith(".")
         or any(ord(ch) < 32 for ch in name)

@@ -605,6 +605,9 @@ def _with_paths(*paths: object) -> dict:
         "dataset\\visits.csv",
         "dataset/sub\\visits.csv",
         "dataset//visits.csv",
+        # a colon names a drive or a stream on Windows; such a file could stage but never download
+        "dataset/a:b.csv",
+        "dataset/C:visits.csv",
         "",
         5,
         None,
