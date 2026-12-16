@@ -148,6 +148,14 @@ With no URL and the setting off, the app behaves as before and shows a
   no protected health information remains. The app trusts whichever plug holds
   the shared secret: a plug that does not check would still get its files
   marked. Plain uploads and files the app derives later are never marked.
+- While such chips are staged, "Download passed files" beside them saves those
+  files as one `passed_files.zip`: the files this app holds and will send, under
+  their staged names, built in memory on the click
+  (`POST /api/threads/{id}/plug-attachments/archive`, the chips' ids in the
+  body). Only this conversation's staged files from the checker can be in it;
+  any other id, a sent file, a name that is not a plain file name or two files
+  with the same name fail the whole download. The original upload is never in
+  it: the checker keeps that, this app never receives it.
 - In the checker's page the uploader reviews the per-column plan, chooses Safe
   Harbor or Expert Determination and answers Keep or Remove for any column the
   checker asks about. These choices are made in the checker, not in this app.
