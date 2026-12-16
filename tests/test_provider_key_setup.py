@@ -1545,6 +1545,9 @@ def test_startup_picks_the_keychain_only_when_a_probe_item_reads_back(tmp_path, 
     choice = select_key_store(tmp_path, {**KEYCHAIN_SETTINGS, **settings}, backend=backend, approved=TEST_APPROVED)
 
     assert (choice.kind, choice.message) == (expected_kind, expected_message)
+    # The key screen's top line says where a NEW key goes; each row says where its key is.
+    if expected_kind != "environment":
+        assert choice.message.startswith("New keys are saved in "), choice.message
     assert choice.keychain_available is (expected_kind == "keychain")
     assert isinstance(choice.store, KeychainKeyStore) is (expected_kind == "keychain")
     # The probe item is deleted, and a mode that skips the keychain never writes it.

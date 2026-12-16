@@ -70,10 +70,12 @@ APPROVED_BACKEND_MODULES: tuple[str, ...] = (
 
 StoreKind = Literal["keychain", "file", "environment"]
 
-KEYCHAIN_MESSAGE = "Saved in your computer's secure keychain."
-FILE_FALLBACK_MESSAGE = "Saved in a protected file (mode 600) because no keychain is available."
-FILE_CHOSEN_MESSAGE = "Saved in a protected file (mode 600), as the key store setting asks."
-FILE_MESSAGE = "Saved in a protected file (mode 600)."
+# The key screen's top line: where a NEW key is saved. Each provider row says
+# where its own key is, which can differ (a key saved before a keychain worked).
+KEYCHAIN_MESSAGE = "New keys are saved in your computer's keychain."
+FILE_FALLBACK_MESSAGE = "New keys are saved in a protected file (mode 600) because no keychain is available."
+FILE_CHOSEN_MESSAGE = "New keys are saved in a protected file (mode 600), as the key store setting asks."
+FILE_MESSAGE = "New keys are saved in a protected file (mode 600)."
 ENVIRONMENT_MESSAGE = "Keys come from the environment this app runs in, so they are read-only here."
 STALE_KEYCHAIN_NOTICE = (
     "An older copy of a key may remain in your computer's keychain. "

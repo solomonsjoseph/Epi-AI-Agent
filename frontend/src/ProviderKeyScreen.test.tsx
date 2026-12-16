@@ -491,14 +491,14 @@ describe("provider key screen", () => {
   it("says where keys are kept, for the keychain and for the protected file", async () => {
     const inKeychain: ProviderStatus = {
       ...OPENAI_READY,
-      key_store: { kind: "keychain", message: "Saved in your computer's secure keychain.", keychain_available: true },
+      key_store: { kind: "keychain", message: "New keys are saved in your computer's keychain.", keychain_available: true },
       providers: { ...SETUP.providers, openai: { configured: true, state: "working", source: "app store", stored_in: "keychain" } },
     };
     const inFile: ProviderStatus = {
       ...OPENAI_READY,
       key_store: {
         kind: "file",
-        message: "Saved in a protected file (mode 600) because no keychain is available.",
+        message: "New keys are saved in a protected file (mode 600) because no keychain is available.",
         keychain_available: false,
       },
       providers: { ...SETUP.providers, openai: { configured: true, state: "working", source: "app store", stored_in: "file" } },
@@ -508,7 +508,7 @@ describe("provider key screen", () => {
     await openKeyDialog();
 
     expect(row("OpenAI")).toHaveTextContent("Saved in your computer's keychain. Works.");
-    expect(screen.getByText("Saved in your computer's secure keychain.")).toBeInTheDocument();
+    expect(screen.getByText("New keys are saved in your computer's keychain.")).toBeInTheDocument();
     expect(within(row("OpenAI")).queryByRole("button", { name: "Move to keychain" })).not.toBeInTheDocument();
     cleanup();
 
@@ -541,7 +541,7 @@ describe("provider key screen", () => {
   it("moves a key from the protected file to the keychain with an empty JSON body", async () => {
     const inFile: ProviderStatus = {
       ...OPENAI_READY,
-      key_store: { kind: "keychain", message: "Saved in your computer's secure keychain.", keychain_available: true },
+      key_store: { kind: "keychain", message: "New keys are saved in your computer's keychain.", keychain_available: true },
       providers: { ...SETUP.providers, openai: { configured: true, state: "working", source: "app store", stored_in: "file" } },
     };
     const moved: ProviderStatus = {
@@ -572,7 +572,7 @@ describe("provider key screen", () => {
   it("shows a failed move in the row and keeps the key where it was", async () => {
     const inFile: ProviderStatus = {
       ...READY,
-      key_store: { kind: "keychain", message: "Saved in your computer's secure keychain.", keychain_available: true },
+      key_store: { kind: "keychain", message: "New keys are saved in your computer's keychain.", keychain_available: true },
       bedrock: { ...READY.bedrock, stored_in: "file" },
     };
     const { apiClient } = fakeServer({
