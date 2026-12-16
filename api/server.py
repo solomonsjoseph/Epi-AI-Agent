@@ -618,6 +618,40 @@ def create_app(
             },
         )
 
+    @api.get("/api/threads/{thread_id}/plug-attachments/{attachment_id}/download")
+    def download_passed_file(
+        thread_id: str,
+        attachment_id: str,
+        identity: RequestIdentity = Depends(local_request_identity),
+    ) -> Response:
+        """One staged file that passed the upload checker, under its staged name."""
+        if not plug.enabled:
+            raise HTTPException(status_code=404, detail="No upload plug is configured")
+        try:
+            runtime.authorize_thread(identity, thread_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Conversation not found") from exc
+        try:
+            name, content = runtime.plug_attachment_file(identity, thread_id, attachment_id)
+        except AttachmentError as exc:
+            if exc.code == "ATTACHMENT_NOT_FOUND":
+                raise HTTPException(status_code=404, detail="Passed file not found") from None
+            raise HTTPException(
+                status_code=409,
+                detail="PASSED_FILES_UNREADABLE: a passed file failed its check; upload the study ZIP again",
+            ) from None
+        except (KeyError, ValueError):  # not a staged checker file here; an unsafe id
+            raise HTTPException(status_code=404, detail="Passed file not found") from None
+        return Response(
+            content=content,
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": _content_disposition("attachment", name),
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     @api.delete(
         "/api/threads/{thread_id}/attachments/{attachment_id}",
         status_code=204,

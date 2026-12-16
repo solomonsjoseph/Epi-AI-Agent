@@ -1015,6 +1015,31 @@ export default function App({
     }
   }
 
+  // One staged file that passed the upload checker, fetched on the click and saved under its own name.
+  async function downloadPassedFile(attachmentId: string, filename: string) {
+    const target = stagedAttachments.find((attachment) => attachment.id === attachmentId);
+    if (!threadId || !target?.deidentified || downloadingPassedRef.current) {
+      return;
+    }
+    downloadingPassedRef.current = true;
+    setIsDownloadingPassed(true);
+    try {
+      const blob = await apiClient.downloadPassedFile(threadId, attachmentId);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.download = filename;
+      anchor.href = url;
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (downloadError) {
+      setError(errorMessage(downloadError));
+    } finally {
+      downloadingPassedRef.current = false;
+      setIsDownloadingPassed(false);
+    }
+  }
+
   function dismissAttachmentError(index: number) {
     setAttachmentErrors((current) =>
       current.filter((_uploadError, currentIndex) => currentIndex !== index),
@@ -1610,6 +1635,7 @@ export default function App({
               isUploading={isUploadingAttachments}
               onDismissError={dismissAttachmentError}
               onDownloadPassed={() => void downloadPassedFiles()}
+              onDownloadPassedFile={(id, name) => void downloadPassedFile(id, name)}
               downloadingPassed={isDownloadingPassed}
               onFilesSelected={selectAttachments}
               onRemove={removeStagedAttachment}

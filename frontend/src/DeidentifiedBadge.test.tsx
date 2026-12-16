@@ -21,6 +21,7 @@ function renderComposer(
   onDownloadPassed?: () => void,
   disabled = false,
   downloadingPassed = false,
+  onDownloadPassedFile?: (id: string, name: string) => void,
 ) {
   return render(
     <AttachmentComposer
@@ -31,6 +32,7 @@ function renderComposer(
       isUploading={false}
       onDismissError={vi.fn()}
       onDownloadPassed={onDownloadPassed}
+      onDownloadPassedFile={onDownloadPassedFile}
       onFilesSelected={vi.fn()}
       onRemove={vi.fn(async () => undefined)}
       staged={[attachment]}
@@ -79,6 +81,22 @@ describe("Passed upload checker badge", () => {
     expect(button.getAttribute("title")).toContain("as one ZIP");
     fireEvent.click(button);
     expect(onDownloadPassed).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives each passed file its own Download button, named for the file, and none to a plain upload", () => {
+    const one = vi.fn();
+    const passed = renderComposer(staged(true), undefined, false, false, one);
+    fireEvent.click(screen.getByRole("button", { name: "Download dataset_1.csv" }));
+    expect(one).toHaveBeenCalledWith("attachment-" + "0".repeat(32), "dataset_1.csv");
+    passed.unmount();
+    const plain = renderComposer(staged(false), undefined, false, false, one);
+    expect(screen.queryByRole("button", { name: "Download dataset_1.csv" })).toBeNull();
+    plain.unmount();
+    const noHandler = renderComposer(staged(true));
+    expect(screen.queryByRole("button", { name: "Download dataset_1.csv" })).toBeNull();
+    noHandler.unmount();
+    renderComposer(staged(true), undefined, false, true, one);  // a download already running
+    expect((screen.getByRole("button", { name: "Download dataset_1.csv" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("offers no download for plain uploads, without a handler, or while the app is busy", () => {

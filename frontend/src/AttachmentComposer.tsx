@@ -23,6 +23,8 @@ interface Props {
   checkerRequired?: boolean;
   // Set when the app can download the staged files that passed the upload checker as one ZIP.
   onDownloadPassed?: () => void;
+  // Set when the app can download one staged file that passed the upload checker, on its own.
+  onDownloadPassedFile?: (attachmentId: string, filename: string) => void;
   // True while that download runs: the button stays off, so one click makes one request.
   downloadingPassed?: boolean;
   onFilesSelected(files: File[]): void;
@@ -55,6 +57,7 @@ export default function AttachmentComposer({
   checkerUnknown = false,
   checkerRequired = false,
   onDownloadPassed,
+  onDownloadPassedFile,
   downloadingPassed = false,
   onFilesSelected,
   onDismissError,
@@ -106,6 +109,18 @@ export default function AttachmentComposer({
                 >
                   Passed upload checker
                 </span>
+              ) : null}
+              {onDownloadPassedFile && attachment.deidentified ? (
+                <button
+                  aria-label={`Download ${attachment.filename}`}
+                  className="attachment-download-one"
+                  disabled={disabled || downloadingPassed}
+                  onClick={() => onDownloadPassedFile(attachment.id, attachment.filename)}
+                  title="Saves this file, as this app holds it, under its own name."
+                  type="button"
+                >
+                  Download
+                </button>
               ) : null}
               <button
                 aria-label={`Remove ${attachment.filename}`}

@@ -760,6 +760,37 @@ def test_passed_files_download_is_one_zip_of_the_staged_plug_files(tmp_path) -> 
             assert not stored.read_bytes().startswith(b"PK\x03\x04"), stored
 
 
+ONE = "/api/threads/{}/plug-attachments/{}/download"
+
+
+def test_one_passed_file_downloads_alone_as_its_own_staged_bytes_under_its_own_name(tmp_path) -> None:
+    from api.auth import AuthenticatedUser, RequestIdentity
+
+    runtime, client, ids = _pulled(tmp_path)
+    store, scope = runtime.attachment_store, runtime._attachment_scope(THREAD_ID, THREAD_ID)
+    names = [DATASET_NAME, "Baseline CRF (blank).pdf", "Data Dictionary.txt"]
+    for attachment_id, name, (_path, _mime, content) in zip(ids, names, PLUG_MEMBERS):
+        response = client.get(ONE.format(THREAD_ID, attachment_id))
+        assert response.status_code == 200, response.text
+        assert response.content == content == store.read_bytes(scope, attachment_id)  # the staged file, byte for byte
+        assert response.headers["content-disposition"].startswith("attachment;") and name.split(".")[0] in response.headers["content-disposition"]
+        assert response.headers["cache-control"] == "no-store" and response.headers["x-content-type-options"] == "nosniff"
+    # what did not pass, is not staged here, belongs to another conversation or user, or is no id: 404
+    plain = store.stage(scope, "study.csv", "text/csv", CSV)["id"]  # staged here, never through the plug
+    for bad in (plain, "attachment-" + "0" * 32, "attachment-" + "0" * 31 + "x"):
+        assert client.get(ONE.format(THREAD_ID, bad)).status_code == 404, bad
+    assert client.get(ONE.format("thread-2", ids[0])).status_code == 404
+    other = RequestIdentity(user=AuthenticatedUser(owner_user_id="someone-else"), session_id="s")
+    with pytest.raises(AttachmentError) as found:
+        runtime.plug_attachment_file(other, THREAD_ID, ids[0])
+    assert found.value.code == "ATTACHMENT_NOT_FOUND"
+    # sent with a message (no longer staged): not this download's
+    store.begin_binding(scope, ids[0])
+    store.commit_binding(scope, ids[0])
+    assert client.get(ONE.format(THREAD_ID, ids[0])).status_code == 404
+    assert client.get(ONE.format(THREAD_ID, ids[1])).status_code == 200
+
+
 def test_passed_files_download_takes_a_delivery_wider_than_ten_files(tmp_path) -> None:
     import io
     import zipfile

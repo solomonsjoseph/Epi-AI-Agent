@@ -294,6 +294,25 @@ export async function downloadPassedFiles(
   return response.blob();
 }
 
+// One staged file that passed the upload checker, under its staged name (the id is an opaque path part).
+export async function downloadPassedFile(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  threadId: string,
+  attachmentId: string,
+): Promise<Blob> {
+  const response = await fetchImpl(
+    apiUrl(
+      apiBase,
+      `/api/threads/${pathParam(threadId)}/plug-attachments/${pathParam(attachmentId)}/download`,
+    ),
+  );
+  if (!response.ok) {
+    throw new ApiError(response.status, await responseDetail(response));
+  }
+  return response.blob();
+}
+
 export async function discardStagedAttachment(
   fetchImpl: FetchImpl = fetch,
   apiBase = "",
@@ -564,6 +583,9 @@ export function createApiClient({
     },
     stagePlugAttachments(threadId: string, handle: string) {
       return stagePlugAttachments(localFetch, apiBase, threadId, handle);
+    },
+    downloadPassedFile(threadId: string, attachmentId: string) {
+      return downloadPassedFile(localFetch, apiBase, threadId, attachmentId);
     },
     downloadPassedFiles(threadId: string, attachmentIds: string[]) {
       return downloadPassedFiles(localFetch, apiBase, threadId, attachmentIds);

@@ -2510,6 +2510,27 @@ class ReportAgentApiRuntime:
                 bundle.writestr(info, content)
         return buffer.getvalue()
 
+    def plug_attachment_file(
+        self,
+        identity: RequestIdentity,
+        thread_id: str,
+        attachment_id: str,
+    ) -> tuple[str, bytes]:
+        """One file that passed the upload checker: its staged name and bytes, read through the
+        integrity check. Same rules as the ZIP of passed files: it must be a file of this
+        conversation that the checker delivered and that is still staged."""
+        self._thread(identity, thread_id)
+        scope = self._attachment_scope(identity, thread_id)
+        store = self.attachment_store
+        manifest = store.require(scope, attachment_id)
+        if manifest.get("deidentified") is not True or manifest.get("status") != "staged":
+            raise KeyError(attachment_id)
+        name = manifest.get("filename")
+        size = manifest.get("byte_size")
+        if not _plain_file_name(name) or not isinstance(size, int) or isinstance(size, bool) or size < 0:
+            raise AttachmentError("ATTACHMENT_CORRUPTED", "a staged file has no plain file name or no byte size")
+        return name, store.read_bytes(scope, attachment_id)
+
     def conversation_attachment_bytes(
         self,
         identity: RequestIdentity | str,
