@@ -57,6 +57,9 @@ def _child_environment(run_dir: Path) -> dict[str, str]:
             "MKL_NUM_THREADS": "1",
             "NUMEXPR_NUM_THREADS": "1",
             "VECLIB_MAXIMUM_THREADS": "1",
+            # Defence in depth behind the import policy: keyring in the child
+            # resolves to the null backend, which returns no saved key.
+            "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         }
     )
     return environment

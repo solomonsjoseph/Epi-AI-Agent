@@ -75,6 +75,18 @@ DISALLOWED_IMPORT_RULES = {
     "subprocess": "PY_PROCESS_CONTROL",
     "importlib": "PY_DYNAMIC_EXECUTION",
     "os": "PY_HOST_ENVIRONMENT_ACCESS",
+    # Saved provider keys: the OS keychain (keyring and the libraries its
+    # backends use), the .env reader, and this app's own packages, which can
+    # reach both. Policy only, not an OS boundary: Guarded Local has none.
+    "keyring": "PY_HOST_ENVIRONMENT_ACCESS",
+    "keyrings": "PY_HOST_ENVIRONMENT_ACCESS",
+    "secretstorage": "PY_HOST_ENVIRONMENT_ACCESS",
+    "jeepney": "PY_HOST_ENVIRONMENT_ACCESS",
+    "win32ctypes": "PY_HOST_ENVIRONMENT_ACCESS",
+    "dotenv": "PY_HOST_ENVIRONMENT_ACCESS",
+    "utils": "PY_HOST_ENVIRONMENT_ACCESS",
+    "api": "PY_HOST_ENVIRONMENT_ACCESS",
+    "run_fastapi": "PY_HOST_ENVIRONMENT_ACCESS",
     "pathlib": "PY_FILESYSTEM_ACCESS",
     "shutil": "PY_FILESYSTEM_ACCESS",
     "glob": "PY_FILESYSTEM_ACCESS",
