@@ -920,6 +920,23 @@ def test_passed_files_download_refuses_a_path_for_an_id(tmp_path, attachment_id:
     assert (response.status_code, response.json()["detail"]) == (404, "Passed files not found")
 
 
+@pytest.mark.parametrize(
+    "attachment_id",
+    ["..", "%2e%2e", "attachment-" + "0" * 31 + "%2f", "attachment-" + "0" * 32 + "%2f..%2fx", "attachment-" + "0" * 31 + "%00", "%2e%2e%2fattachment-" + "0" * 32],
+)
+def test_one_passed_file_download_refuses_a_path_for_an_id(tmp_path, attachment_id: str) -> None:
+    _runtime, client, _ids = _pulled(tmp_path)
+    response = client.get(ONE.format(THREAD_ID, attachment_id))
+    assert response.status_code in (404, 422), (attachment_id, response.status_code)
+    assert response.content == b"" or b"HFTRACK" not in response.content and b"Baseline" not in response.content
+
+
+@pytest.mark.parametrize("thread", ["%2E%2E", "thread-1%00", "..%2Fthread-1"])
+def test_one_passed_file_download_refuses_a_path_for_a_thread(tmp_path, thread: str) -> None:
+    _runtime, client, ids = _pulled(tmp_path)
+    assert client.get(ONE.format(thread, ids[0])).status_code == 404
+
+
 # a thread id that decodes to a path reaches the route and is refused there (".." and a NUL), or,
 # holding a "/", matches no route at all
 @pytest.mark.parametrize(
