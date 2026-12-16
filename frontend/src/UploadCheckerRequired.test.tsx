@@ -77,7 +77,7 @@ const OPTIONS = {
 };
 const PLUG_INFO = {
   origin: "http://127.0.0.1:8090",
-  contract: "5",
+  contract: "6",
   caps: { max_files: 10, max_file_bytes: 1, max_total_bytes: 1, max_table_rows: 1, max_table_columns: 1, max_table_cells: 1 },
 };
 
@@ -90,6 +90,7 @@ function stubServer(
   plug: unknown,
   archive?: () => Promise<Response>,
   options: () => unknown = () => OPTIONS,
+  lease: () => Response = () => new Response(null, { status: 204 }),
 ) {
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -99,6 +100,8 @@ function stubServer(
     if (path === "/api/runtime") return json(SETTINGS);
     if (path === "/api/upload-plug") return json(plug);
     if (path === "/api/threads") return json({ thread_id: "t1" });
+    if (path === "/api/upload-plug/lease") return lease();
+    if (path === "/api/upload-plug/lease/t1") return new Response(null, { status: 204 });
     if (path === "/api/threads/t1/plug-attachments") return json({ attachments: PASSED, errors: [] });
     if (path === "/api/threads/t1/plug-attachments/archive") {
       if (archive) return archive();
@@ -116,8 +119,13 @@ function stubServer(
   return fetchImpl;
 }
 
-function renderApp(plug: unknown, archive?: () => Promise<Response>, options?: () => unknown) {
-  const fetchImpl = stubServer(plug, archive, options);
+function renderApp(
+  plug: unknown,
+  archive?: () => Promise<Response>,
+  options?: () => unknown,
+  lease?: () => Response,
+) {
+  const fetchImpl = stubServer(plug, archive, options, lease);
   render(<AppForTesting fetchImpl={fetchImpl as unknown as typeof fetch} loadConversationHistory={false} />);
   return fetchImpl;
 }
@@ -129,21 +137,26 @@ const threadPosts = (fetchImpl: ReturnType<typeof stubServer>) =>
     ([url, init]) => String(url).endsWith("/api/threads") && (init as RequestInit | undefined)?.method === "POST",
   );
 
+const leaseCalls = (fetchImpl: ReturnType<typeof stubServer>) =>
+  fetchImpl.mock.calls.filter(([url]) => new URL(String(url), "http://app.test").pathname === "/api/upload-plug/lease");
+const releaseCalls = (fetchImpl: ReturnType<typeof stubServer>) =>
+  fetchImpl.mock.calls.filter(([url]) => new URL(String(url), "http://app.test").pathname === "/api/upload-plug/lease/t1");
+
 // Opens the checker's window from the paperclip, then answers as the checker does when the
 // researcher accepts: the staged passed files appear with a "Download passed files" button.
 async function acceptPlugUpload() {
   const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
   await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(clip);
-  const frame = (await screen.findByRole("dialog")).querySelector("iframe") as HTMLIFrameElement;
+  const frame = (await screen.findByTitle("Study upload preparation")) as HTMLIFrameElement;
   const source = frame.contentWindow as Window;
   vi.spyOn(source, "postMessage").mockImplementation(() => undefined);
   const send = (data: unknown) =>
     act(() => {
       window.dispatchEvent(new MessageEvent("message", { data, origin: PLUG_INFO.origin, source }));
     });
-  send({ type: "ready", contract: "5" });
-  send({ type: "done", contract: "5", thread_id: "t1", handle: "h".repeat(32) });
+  send({ type: "ready", contract: "6" });
+  send({ type: "done", contract: "6", thread_id: "t1", handle: "h".repeat(32) });
   return (await screen.findByRole("button", { name: "Download passed files" })) as HTMLButtonElement;
 }
 
@@ -163,17 +176,38 @@ describe("The paperclip in the app", () => {
     vi.unstubAllGlobals();
   });
 
-  it("with a checker configured, opens the checker's window empty and no file picker", async () => {
+  it("with a checker configured, opens the key lease, then the checker's window empty and no file picker", async () => {
     const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
-    renderApp(PLUG_INFO);
+    const fetchImpl = renderApp(PLUG_INFO);
     const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
     await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(clip);
     const dialog = await screen.findByRole("dialog", { name: "Study upload check" });
-    expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe(
-      "http://127.0.0.1:8090/embed?thread_id=t1&contract=5",
-    );
+    const frame = await screen.findByTitle("Study upload preparation");
+    expect(dialog.contains(frame)).toBe(true);
+    expect(frame.getAttribute("src")).toBe("http://127.0.0.1:8090/embed?thread_id=t1&contract=6");
+    // The lease names the conversation only; the browser never sees or sends a key.
+    const leases = leaseCalls(fetchImpl);
+    expect(leases).toHaveLength(1);
+    expect(leases[0][1]?.method).toBe("POST");
+    expect(JSON.parse(String(leases[0][1]?.body))).toEqual({ thread_id: "t1" });
     expect(picker).not.toHaveBeenCalled();
+  });
+
+  it("shows why the checker cannot start and never loads its window when the lease is refused", async () => {
+    const NO_KEY = "LEASE_NO_KEY: Add an Anthropic or Amazon Bedrock key in User > Add API key first.";
+    const fetchImpl = renderApp(PLUG_INFO, undefined, undefined, () =>
+      new Response(JSON.stringify({ detail: NO_KEY }), { status: 422, headers: { "Content-Type": "application/json" } }),
+    );
+    const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
+    await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clip);
+    expect(
+      await screen.findByText("Study ZIP: Add an Anthropic or Amazon Bedrock key in User > Add API key first."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTitle("Study upload preparation")).toBeNull();
+    await waitFor(() => expect(releaseCalls(fetchImpl)).toHaveLength(1));
   });
 
   async function acceptedApp(archive?: () => Promise<Response>) {
@@ -181,7 +215,7 @@ describe("The paperclip in the app", () => {
     const button = await acceptPlugUpload();
     const saved = captureDownloads();
     const archiveCalls = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/plug-attachments/archive"));
-    return { button, saved, archiveCalls };
+    return { button, saved, archiveCalls, fetchImpl };
   }
 
   it("asks once on a double click and holds the button until the ZIP is saved", async () => {
@@ -223,8 +257,10 @@ describe("The paperclip in the app", () => {
     expect(archiveCalls()).toHaveLength(2);
   });
 
-  it("after Accept, downloads the passed files as one ZIP from this app", async () => {
-    const { button, saved, archiveCalls } = await acceptedApp();
+  it("after Accept, ends the key lease once and downloads the passed files as one ZIP from this app", async () => {
+    const { button, saved, archiveCalls, fetchImpl } = await acceptedApp();
+    await waitFor(() => expect(releaseCalls(fetchImpl)).toHaveLength(1));
+    expect(releaseCalls(fetchImpl)[0][1]?.method).toBe("DELETE");
     fireEvent.click(button);
     await waitFor(() => expect(saved).toEqual(["passed_files.zip"]));
     expect(archiveCalls()).toHaveLength(1);
@@ -317,7 +353,7 @@ describe("Upload checker required but not configured", () => {
     expect(isUploadPlugUnconfigured({ required: true, configured: false })).toBe(true);
     expect(isUploadPlugUnconfigured(null)).toBe(false);
     expect(
-      isUploadPlugUnconfigured({ origin: "http://127.0.0.1:8090", contract: "5", caps: {} }),
+      isUploadPlugUnconfigured({ origin: "http://127.0.0.1:8090", contract: "6", caps: {} }),
     ).toBe(false);
     expect(isUploadPlugUnconfigured({ required: "true", configured: false })).toBe(false);
     const fetchImpl = vi.fn(

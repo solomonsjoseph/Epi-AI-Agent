@@ -7,7 +7,7 @@ import {
 } from "./apiClient";
 import AgentActivityTimeline from "./AgentActivityTimeline";
 import AttachmentComposer from "./AttachmentComposer";
-import UploadPlugModal, { plugErrorMessage } from "./UploadPlugModal";
+import UploadPlugModal, { plugErrorCode, plugErrorMessage } from "./UploadPlugModal";
 import AnalysisResultReview from "./AnalysisResultReview";
 import AppShell from "./AppShell";
 import ClarificationTrace from "./ClarificationTrace";
@@ -915,12 +915,6 @@ export default function App({
     }
   }
 
-  function plugErrorCode(detail: unknown): string {
-    const match =
-      typeof detail === "string" ? /^([A-Z_]{1,64}):/.exec(detail) : null;
-    return match ? match[1] : "PLUG_REJECTED";
-  }
-
   function failPlugUpload(code: string) {
     const pending = pendingPlugUpload;
     setPendingPlugUpload(null);
@@ -1695,6 +1689,8 @@ export default function App({
           </form>
           {uploadPlug && pendingPlugUpload ? (
             <UploadPlugModal
+              lease={(threadId) => apiClient.leaseUploadPlugKey(threadId)}
+              release={(threadId, keepalive) => apiClient.releaseUploadPlugKey(threadId, keepalive)}
               onCancel={() => setPendingPlugUpload(null)}
               onDone={(handle) => void finishPlugUpload(handle)}
               onError={failPlugUpload}

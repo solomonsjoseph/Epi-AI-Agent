@@ -2351,6 +2351,13 @@ select {
   border: 0;
 }
 
+/* Shown in place of the checker's page while the key lease is being opened. */
+.upload-plug-status {
+  margin: 0;
+  padding: 24px 16px;
+  color: #475569;
+}
+
 .upload-checker-badge {
   align-self: center;
   padding: 2px 8px;

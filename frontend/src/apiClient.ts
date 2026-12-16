@@ -266,6 +266,38 @@ export function isUploadPlugUnconfigured(
   );
 }
 
+// Opens the key lease for one upload window: the app server lends the upload checker the
+// conversation's model key, server to server. The browser gets 204 or an error code, never the key.
+export async function leaseUploadPlugKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  threadId: string,
+): Promise<void> {
+  const response = await fetchImpl(
+    apiUrl(apiBase, "/api/upload-plug/lease"),
+    jsonPostInit({ thread_id: threadId }),
+  );
+  if (!response.ok) {
+    throw new ApiError(response.status, await responseDetail(response));
+  }
+}
+
+// Ends the key lease when the upload window closes. keepalive lets it finish while the page unloads.
+export async function releaseUploadPlugKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  threadId: string,
+  keepalive = false,
+): Promise<void> {
+  const response = await fetchImpl(
+    apiUrl(apiBase, `/api/upload-plug/lease/${pathParam(threadId)}`),
+    { method: "DELETE", keepalive },
+  );
+  if (!response.ok) {
+    throw new ApiError(response.status, await responseDetail(response));
+  }
+}
+
 export async function stagePlugAttachments(
   fetchImpl: FetchImpl = fetch,
   apiBase = "",
@@ -695,6 +727,12 @@ export function createApiClient({
     },
     getUploadPlug() {
       return getUploadPlug(localFetch, apiBase);
+    },
+    leaseUploadPlugKey(threadId: string) {
+      return leaseUploadPlugKey(localFetch, apiBase, threadId);
+    },
+    releaseUploadPlugKey(threadId: string, keepalive = false) {
+      return releaseUploadPlugKey(localFetch, apiBase, threadId, keepalive);
     },
     stagePlugAttachments(threadId: string, handle: string) {
       return stagePlugAttachments(localFetch, apiBase, threadId, handle);
