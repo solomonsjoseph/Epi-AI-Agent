@@ -4,7 +4,7 @@ import base64
 from copy import deepcopy
 import csv
 from concurrent.futures import ThreadPoolExecutor
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import hashlib
 import io
@@ -1153,7 +1153,26 @@ class ThreadRuntime:
     locked: bool = False
     credential_session_id: str | None = None
     release_when_idle: bool = False
+    # Catalog generation that model_available and the cached graph were made for.
+    catalog_generation: int = 0
+    graph_generation: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+@dataclass(frozen=True)
+class ModelCatalogSnapshot:
+    """The usable models, their profiles and defaults, swapped as one object.
+
+    Readers take ``runtime._catalog`` once and use only that snapshot, so a
+    concurrent swap can never pair one catalog's models with another's profiles.
+    """
+
+    generation: int
+    models: tuple[str, ...]
+    registered_models: Mapping[str, ModelRuntimeProfile]
+    default_runtime_settings: Mapping[str, Any]
+    # The model that names conversations; empty while no model is usable.
+    title_model_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -1168,7 +1187,7 @@ class GraphBuildContext:
 GraphFactory = Callable[[RuntimeSettings, GraphBuildContext], CompiledStateGraph]
 TitleGeneratorFactory = Callable[
     [RuntimeSettings, str],
-    OpenAIConversationTitleGenerator,
+    OpenAIConversationTitleGenerator | None,
 ]
 
 
@@ -1204,6 +1223,7 @@ class ReportAgentApiRuntime:
     history_store: ConversationHistoryStore | None = None
     title_generator: OpenAIConversationTitleGenerator | None = None
     title_generator_factory: TitleGeneratorFactory | None = None
+    title_model_name: str = ""
     activity_store: SqliteActivityStore | None = None
     _threads: dict[tuple[str, str], ThreadRuntime] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
@@ -1223,6 +1243,21 @@ class ReportAgentApiRuntime:
     def __post_init__(self) -> None:
         if self.runtime_root is not None:
             self._attachment_store = LocalAttachmentStore(self.runtime_root)
+        self._catalog = ModelCatalogSnapshot(
+            generation=0,
+            models=tuple(self.models),
+            registered_models=self.registered_models,
+            default_runtime_settings=dict(self.default_runtime_settings),
+            title_model_name=self.title_model_name,
+        )
+
+    def model_catalog(self) -> ModelCatalogSnapshot:
+        """The current catalog snapshot. Take it once and read only from it.
+
+        graph_factory runs under this runtime's lock, so there it is exactly
+        the catalog the new graph is tagged with.
+        """
+        return self._catalog
 
     def _activity_call(self, operation: str, *args: Any) -> Any:
         if self.activity_store is None:
@@ -1267,9 +1302,11 @@ class ReportAgentApiRuntime:
             owner_user_id = "local-user"
             runtime_settings = identity if isinstance(identity, dict) else runtime_settings
         thread_id = new_thread_id()
+        catalog = self._catalog
         thread = ThreadRuntime(
-            settings=self._normalize_executable_settings(runtime_settings),
+            settings=self._normalize_executable_settings(runtime_settings, catalog),
             thread_id=thread_id,
+            catalog_generation=catalog.generation,
         )
         if self.history_store is not None and explicit_identity:
             self.history_store.create_pending(
@@ -1352,22 +1389,24 @@ class ReportAgentApiRuntime:
     def _normalize_persisted_settings(
         self,
         settings: dict[str, Any] | None = None,
+        catalog: ModelCatalogSnapshot | None = None,
     ) -> RuntimeSettings:
+        catalog = catalog or self._catalog
         unsupported = sorted(
-            (set(self.default_runtime_settings) | set(settings or {}))
+            (set(catalog.default_runtime_settings) | set(settings or {}))
             - set(RuntimeSettings.model_fields)
         )
         if unsupported:
             raise ValueError(
                 f"Unsupported runtime setting(s): {', '.join(unsupported)}"
             )
-        merged = dict(self.default_runtime_settings)
+        merged = dict(catalog.default_runtime_settings)
         if settings:
             merged.update(
                 {key: value for key, value in settings.items() if value is not None}
             )
         normalized = RuntimeSettings(**merged)
-        profile = self.registered_models.get(normalized.model_name)
+        profile = catalog.registered_models.get(normalized.model_name)
         if profile is not None:
             if not profile.supports_sampling_controls:
                 normalized.temperature = None
@@ -1393,9 +1432,11 @@ class ReportAgentApiRuntime:
     def _normalize_executable_settings(
         self,
         settings: dict[str, Any] | None = None,
+        catalog: ModelCatalogSnapshot | None = None,
     ) -> RuntimeSettings:
-        normalized = self._normalize_persisted_settings(settings)
-        if normalized.model_name not in self.models:
+        catalog = catalog or self._catalog
+        normalized = self._normalize_persisted_settings(settings, catalog)
+        if normalized.model_name not in catalog.models:
             raise ValueError(f"Unsupported model: {normalized.model_name}")
         return normalized
 
@@ -1416,6 +1457,7 @@ class ReportAgentApiRuntime:
                         thread.credential_session_id = LOCAL_SESSION_ID
                     self._threads[key] = thread
             if thread is not None:
+                self._sync_thread_catalog(thread)
                 return thread
         record = (
             self.history_store.get(identity.owner_user_id, thread_id)
@@ -1427,16 +1469,26 @@ class ReportAgentApiRuntime:
         with self._lock:
             thread = self._threads.get(key)
             if thread is None:
+                catalog = self._catalog
                 settings = {"model_name": record.model_name} if record else None
-                normalized = self._normalize_persisted_settings(settings)
+                normalized = self._normalize_persisted_settings(settings, catalog)
                 thread = ThreadRuntime(
                     settings=normalized,
-                    model_available=normalized.model_name in self.models,
+                    model_available=normalized.model_name in catalog.models,
                     thread_id=thread_id,
                     locked=record is not None,
+                    catalog_generation=catalog.generation,
                 )
                 self._threads[key] = thread
+            self._sync_thread_catalog(thread)
             return thread
+
+    def _sync_thread_catalog(self, thread: ThreadRuntime) -> None:
+        """Recheck a thread's model after a catalog swap. Caller holds self._lock."""
+        catalog = self._catalog
+        if thread.catalog_generation != catalog.generation:
+            thread.model_available = thread.settings.model_name in catalog.models
+            thread.catalog_generation = catalog.generation
 
     def authorize_thread(
         self,
@@ -1512,7 +1564,15 @@ class ReportAgentApiRuntime:
         identity: RequestIdentity | ThreadRuntime,
         thread: ThreadRuntime | None = None,
         provider_api_key: str | None = None,
+        *,
+        require_offered_model: bool = False,
     ) -> tuple[Any, ApiGraphRunner]:
+        """Return the thread's graph, building it from the current catalog.
+
+        ``require_offered_model`` is for a send: its model was checked before
+        this call, and a key change in between may have removed that model.
+        The check is repeated here, under the lock the catalog swaps under.
+        """
         if isinstance(identity, ThreadRuntime):
             thread = identity
             identity = RequestIdentity(
@@ -1524,6 +1584,10 @@ class ReportAgentApiRuntime:
         resolved_key = str(provider_api_key or "").strip()
         with self._lock:
             with thread._lock:
+                catalog = self._catalog
+                generation = catalog.generation
+                if require_offered_model and thread.settings.model_name not in catalog.models:
+                    raise ModelReplacementRequiredError(thread.settings.model_name)
                 if thread.app is not None and (
                     thread.credential_session_id != identity.session_id
                     or thread.release_when_idle
@@ -1533,6 +1597,15 @@ class ReportAgentApiRuntime:
                         thread,
                     ):
                         raise ThreadAlreadyRunningError(thread.thread_id)
+                    self._clear_graph(thread)
+                if (
+                    thread.app is not None
+                    and thread.graph_generation != generation
+                    and not self._thread_is_running(thread.thread_id, thread)
+                ):
+                    # The provider key changed: rebuild the model client now
+                    # that no run uses this graph. A running graph is kept
+                    # until it finishes, never cleared under the run.
                     self._clear_graph(thread)
                 if thread.app is None:
                     thread_id = thread.thread_id
@@ -1557,6 +1630,7 @@ class ReportAgentApiRuntime:
                     thread.runner = ApiGraphRunner(thread.app)
                     thread.credential_session_id = identity.session_id
                     thread.release_when_idle = False
+                    thread.graph_generation = generation
                 assert thread.runner is not None
                 return thread.app, thread.runner
 
@@ -1615,18 +1689,61 @@ class ReportAgentApiRuntime:
             return self._read_only_checkpoint(identity, thread_id)
         return None
 
+    def _default_settings(self, catalog: ModelCatalogSnapshot) -> RuntimeSettings:
+        # With no usable model (waiting for a provider key) there is no
+        # executable default, so report the plain defaults with no model.
+        if not catalog.models:
+            return self._normalize_persisted_settings(None, catalog)
+        return self._normalize_executable_settings(None, catalog)
+
+    def replace_model_catalog(
+        self,
+        *,
+        models: Sequence[str],
+        registered_models: Mapping[str, ModelRuntimeProfile],
+        default_model_name: str,
+        default_timeout_seconds: float | None,
+        title_model_name: str = "",
+    ) -> None:
+        """Swap the usable models after a provider key changed, as one snapshot.
+
+        Nothing is cleared here. Each thread rechecks its model on its next
+        request, and its cached graph (an LLM client built with the old key)
+        is rebuilt by _ensure_graph once no run is using it.
+        """
+        with self._lock:
+            current = self._catalog
+            default_settings = {
+                **current.default_runtime_settings,
+                "model_name": default_model_name,
+                "timeout_seconds": default_timeout_seconds,
+            }
+            self._catalog = ModelCatalogSnapshot(
+                generation=current.generation + 1,
+                models=tuple(models),
+                registered_models=registered_models,
+                default_runtime_settings=default_settings,
+                title_model_name=title_model_name,
+            )
+            # Plain attributes kept in step for readers outside this class.
+            self.models = list(models)
+            self.registered_models = registered_models
+            self.default_runtime_settings = default_settings
+            self.title_model_name = title_model_name
+
     def runtime_info(self) -> RuntimeInfo:
-        return RuntimeInfo(**self._normalize_executable_settings().model_dump())
+        return RuntimeInfo(**self._default_settings(self._catalog).model_dump())
 
     def runtime_options(self) -> RuntimeOptions:
-        defaults = self._normalize_executable_settings()
+        catalog = self._catalog
+        defaults = self._default_settings(catalog)
         return RuntimeOptions(
             defaults=defaults,
             capabilities=self.capabilities,
             embedding_startup_status=self.embedding_startup_status,
             models=[
-                ModelOption(**self.registered_models[model].descriptor())
-                for model in self.models
+                ModelOption(**catalog.registered_models[model].descriptor())
+                for model in catalog.models
             ],
         )
 
@@ -1992,7 +2109,7 @@ class ReportAgentApiRuntime:
             previous = thread.settings
             thread.settings = replacement
             try:
-                self._ensure_graph(identity, thread, provider_api_key)
+                self._ensure_graph(identity, thread, provider_api_key, require_offered_model=True)
                 if self.history_store is not None and not self.history_store.set_model(
                     identity.owner_user_id,
                     thread_id,
@@ -2011,7 +2128,7 @@ class ReportAgentApiRuntime:
             thread.settings = self._normalize_executable_settings(
                 {"model_name": model_name}
             )
-        self._ensure_graph(identity, thread, provider_api_key)
+        self._ensure_graph(identity, thread, provider_api_key, require_offered_model=True)
         app, runner = self._bound_graph(thread)
         snapshot = app.get_state(
             self._checkpoint_config(identity, thread_id),
@@ -2551,7 +2668,8 @@ class ReportAgentApiRuntime:
             raise TypeError("payload is required")
         thread = self._require_owned_thread(identity, thread_id)
         thread.locked = True
-        self._ensure_graph(identity, thread, provider_api_key)
+        # Like a send: a model a key change dropped asks for a new model.
+        self._ensure_graph(identity, thread, provider_api_key, require_offered_model=True)
         app, runner = self._bound_graph(thread)
         snapshot = app.get_state(self._checkpoint_config(identity, thread_id), subgraphs=True)
         values = _projection_values(snapshot)
@@ -2646,7 +2764,7 @@ class ReportAgentApiRuntime:
         else:
             thread_id = identity
         thread = self._thread(identity, thread_id)
-        stored_profile = self.registered_models.get(thread.settings.model_name)
+        stored_profile = self._catalog.registered_models.get(thread.settings.model_name)
         model_label = (
             stored_profile.label if stored_profile is not None
             else thread.settings.model_name

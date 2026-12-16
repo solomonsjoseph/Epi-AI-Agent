@@ -29,6 +29,7 @@ from utils.model_availability import (
     model_availability_from_configured_credentials,
     profile_endpoint,
     registered_model_profiles,
+    setup_required_availability,
 )
 from utils.model_runtime_profiles import (
     ENABLED_CUSTOM_ENDPOINTS_ENV,
@@ -40,6 +41,13 @@ from utils.model_runtime_profiles import (
     enabled_custom_endpoint_ids,
     load_compatible_model_profiles,
     load_custom_endpoint_entries,
+)
+from utils.provider_setup import (
+    ProviderSetupError,
+    normalize_secret_input,
+    remove_bedrock,
+    verify_and_save_bedrock,
+    web_setup_available,
 )
 from utils.provider_startup import (
     ProviderCredentialError,
@@ -115,17 +123,6 @@ def load_startup_environment(
             environ.get("REPORT_AGENT_CONTAINER", "").strip() != "1"
         ),
     )
-
-
-def normalize_secret_input(value: str) -> str:
-    normalized = str(value or "").strip()
-    if (
-        len(normalized) >= 2
-        and normalized[0] == normalized[-1]
-        and normalized[0] in {"'", '"'}
-    ):
-        return normalized[1:-1].strip()
-    return normalized
 
 
 def _provider_label(provider: str) -> str:
@@ -204,7 +201,10 @@ def _configure_provider_menu(
     persist: Callable[[str | Path, dict[str, str]], None],
     output_fn: Callable[[str], None],
     force: bool,
-) -> None:
+    bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
+) -> bool:
+    """Run the terminal provider menu; return True to finish setup in the browser."""
+    offer_web_setup = not force and web_setup_available(environ)
     while True:
         profiles = registered_model_profiles(environ)
         discovery_endpoints = load_custom_endpoint_entries(environ=environ)
@@ -240,7 +240,13 @@ def _configure_provider_menu(
                 "3. Configure OpenRouter\n"
                 "4. Connect to a compatible endpoint (beta)\n"
                 "9. Configure Amazon Bedrock\n"
-                "Selection: "
+                + (
+                    "11. Paste an Amazon Bedrock key in the web browser instead "
+                    "(use this for keys of 1024 characters or more)\n"
+                    if offer_web_setup
+                    else ""
+                )
+                + "Selection: "
             )
             default = ""
         try:
@@ -250,32 +256,38 @@ def _configure_provider_menu(
                 "AI provider setup was cancelled."
             ) from error
 
+        if offer_web_setup and selection == "11":
+            output_fn("Starting without a provider. Open the web page to paste your Amazon Bedrock key.")
+            return True
         if selection == "9":
-            from utils.bedrock import discover_bedrock_profiles
             try:
                 candidate = normalize_secret_input(getpass_fn("Paste your Amazon Bedrock API key (empty returns): "))
                 if not candidate:
                     continue
                 default_region = str(environ.get("BEDROCK_REGION") or environ.get("AWS_REGION") or environ.get("AWS_DEFAULT_REGION") or "us-east-1")
                 region = input_fn(f"Amazon Bedrock region [{default_region}]: ").strip() or default_region
-                values = {"BEDROCK_API_KEY": candidate, "BEDROCK_REGION": region}
-                if not discover_bedrock_profiles(dict(environ) | values):
-                    raise ValueError("No supported native Converse/tool models were discovered in this region.")
-            except (ProviderCredentialError, ValueError) as error:
+                verify_and_save_bedrock(
+                    candidate,
+                    region,
+                    project_root=project_root,
+                    environ=environ,
+                    discoverer=bedrock_discoverer,
+                    persist=persist,
+                )
+            except ProviderSetupError as error:
                 output_fn(f"Amazon Bedrock setup failed: {error}")
                 continue
             except (EOFError, KeyboardInterrupt) as error:
                 raise StartupConfigurationError("Amazon Bedrock setup was cancelled.") from error
-            environ.update(values)
-            persist(project_root, values)
             output_fn("Amazon Bedrock key and region verified and saved. Model invocation access is checked when used.")
-            return
+            return False
         if force and selection == "10":
-            keys = {"BEDROCK_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "BEDROCK_REGION"}
-            for key in keys:
-                environ.pop(key, None)
-            remove_local_env_values(project_root, keys)
-            return
+            try:
+                remove_bedrock(project_root=project_root, environ=environ)
+            except ProviderSetupError as error:
+                output_fn(f"Amazon Bedrock removal failed: {error}")
+                continue
+            return False
 
         providers = {
             "1": ("openai",),
@@ -305,7 +317,7 @@ def _configure_provider_menu(
                         "config/custom_models.json and list the OpenRouter "
                         "models to enable."
                     )
-                return
+                return False
             continue
         if selection == "4":
             if has_custom:
@@ -353,7 +365,7 @@ def _configure_provider_menu(
                     project_root,
                     {ENABLED_CUSTOM_ENDPOINTS_ENV: configured},
                 )
-                return
+                return False
             output_fn(
                 "No compatible models are registered. Copy "
                 "config/custom_models.example.json to "
@@ -366,9 +378,9 @@ def _configure_provider_menu(
             ]
             environ.pop(key, None)
             remove_local_env_values(project_root, {key})
-            return
+            return False
         if force and selection == "8":
-            return
+            return False
         output_fn("Select one of the listed provider options.")
 
 
@@ -385,7 +397,12 @@ def configure_and_verify_providers(
     force: bool = False,
     bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
 ) -> ModelAvailability:
-    """Configure providers, verify each one, and return usable model IDs."""
+    """Configure providers, verify each one, and return usable model IDs.
+
+    Outside a container, returns a setup-required catalog (no usable model)
+    instead of failing when the user chose web setup or a saved Bedrock key
+    no longer verifies, so the browser key screen can fix it.
+    """
     remove_local_env_values(project_root, _DEPRECATED_LOCAL_ENV_KEYS)
     for key in _DEPRECATED_LOCAL_ENV_KEYS - {"REPORT_AGENT_CHECKPOINT_DB_PATH"}:
         environ.pop(key, None)
@@ -397,8 +414,10 @@ def configure_and_verify_providers(
     from utils.bedrock import bedrock_configured, discover_bedrock_profiles
     has_builtin = has_builtin or bedrock_configured(environ)
     has_selected_custom = bool(enabled_custom_endpoint_ids(environ))
+    chose_web_setup = False
+    bedrock_failed = False
     if force or not (has_builtin or has_selected_custom):
-        _configure_provider_menu(
+        chose_web_setup = _configure_provider_menu(
             project_root=project_root,
             environ=environ,
             input_fn=input_fn,
@@ -407,6 +426,7 @@ def configure_and_verify_providers(
             persist=persist,
             output_fn=output_fn,
             force=force,
+            bedrock_discoverer=bedrock_discoverer,
         )
 
     verified: set[ProviderEndpoint] = set()
@@ -416,6 +436,7 @@ def configure_and_verify_providers(
         try:
             bedrock_profiles = (bedrock_discoverer or discover_bedrock_profiles)(environ)
         except (ProviderCredentialError, ValueError) as error:
+            bedrock_failed = True
             output_fn(f"Amazon Bedrock discovery failed: {error}")
         else:
             discovered_profiles.update(bedrock_profiles)
@@ -516,6 +537,17 @@ def configure_and_verify_providers(
             verified.add(endpoint)
             output_fn(f"{_provider_label(endpoint.provider)} verified.")
 
+    if (
+        not verified
+        and (chose_web_setup or bedrock_failed)
+        and web_setup_available(environ)
+    ):
+        if bedrock_failed:
+            output_fn(
+                "Starting without a verified provider. Open the web page to "
+                "replace the Amazon Bedrock key."
+            )
+        return setup_required_availability(environ)
     try:
         return build_model_availability(
             environ,
@@ -778,9 +810,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     application = build_application(
         environ=os.environ,
         model_availability=model_availability,
+        project_root=PROJECT_ROOT,
     )
 
     print(f"Epidemiology Research Agent: http://{args.host}:{args.port}")
+    if model_availability.setup_required:
+        print("No AI provider is ready yet: open the address above to paste your Amazon Bedrock key.")
     uvicorn.run(
         application,
         host=args.host,

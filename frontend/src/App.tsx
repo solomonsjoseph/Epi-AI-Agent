@@ -26,11 +26,14 @@ import type {
   ConversationSummary,
 } from "./types";
 import { AGENT_DECIDE_ANSWER } from "./types";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 
 interface Props {
   apiClient: ApiClient;
   loadConversationHistory?: boolean;
+  headerExtra?: ReactNode;
+  // Goes up when the provider key changes; the model list is then reloaded.
+  providerVersion?: number;
 }
 
 interface TestProps {
@@ -152,11 +155,14 @@ function ActivityMessage({ detail, steps, title }: ActivityMessageProps) {
 export default function App({
   apiClient,
   loadConversationHistory = true,
+  headerExtra,
+  providerVersion = 0,
 }: Props) {
   const createThreadPromiseRef = useRef<Promise<string> | null>(null);
   const runtimeOptionsPromiseRef = useRef<ReturnType<
     typeof apiClient.getRuntimeOptions
   > | null>(null);
+  const runtimeOptionsVersionRef = useRef(providerVersion);
   const savedConversationsRequestRef = useRef(0);
   const savedConversationsMutationRef = useRef(0);
   const pollGenerationRef = useRef(0);
@@ -207,13 +213,22 @@ export default function App({
 
   useEffect(() => {
     let isMounted = true;
-    runtimeOptionsPromiseRef.current ??= apiClient.getRuntimeOptions();
+    const isRefresh = runtimeOptionsVersionRef.current !== providerVersion;
+    if (isRefresh || !runtimeOptionsPromiseRef.current) {
+      runtimeOptionsVersionRef.current = providerVersion;
+      runtimeOptionsPromiseRef.current = apiClient.getRuntimeOptions();
+    }
 
     runtimeOptionsPromiseRef.current
       .then((options) => {
         if (isMounted) {
           setRuntimeOptions(options);
-          setSelectedRuntimeSettings(options.defaults);
+          // A refresh keeps the chosen model when it is still offered.
+          setSelectedRuntimeSettings((current) =>
+            isRefresh
+              ? normalizeNewConversationRuntimeSettings(current, options)
+              : options.defaults,
+          );
         }
       })
       .catch((optionsError: unknown) => {
@@ -225,7 +240,7 @@ export default function App({
     return () => {
       isMounted = false;
     };
-  }, [apiClient]);
+  }, [apiClient, providerVersion]);
 
   useEffect(() => {
     if (!loadConversationHistory) {
@@ -1147,14 +1162,17 @@ export default function App({
   return (
     <AppShell
       headerAction={
-        <button
-          className="new-conversation-button"
-          disabled={isConversationTransitionBusy}
-          onClick={newConversation}
-          type="button"
-        >
-          New conversation
-        </button>
+        <div className="report-header-actions">
+          {headerExtra}
+          <button
+            className="new-conversation-button"
+            disabled={isConversationTransitionBusy}
+            onClick={newConversation}
+            type="button"
+          >
+            New conversation
+          </button>
+        </div>
       }
       sidebar={
         <div className="settings-panel">

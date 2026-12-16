@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import inspect
 from pathlib import Path
@@ -17,11 +18,13 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.deployment import cors_allow_origin_regex
 from api.auth import RequestIdentity, local_request_identity
+from api.provider_setup import ProviderSetupController
 from api.runtime import (
     CancellationRestoreError,
     ModelReplacementRequiredError,
@@ -49,11 +52,15 @@ from api.schemas import (
     TablePreview,
 )
 from utils.attachment_artifacts import AttachmentError, AttachmentLimits
+from utils.provider_setup import ProviderSetupError
 from utils.review_interrupts import InvalidInterruptDecisionError
 
 
 _UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+# Room for the longest accepted key (8192 characters) plus JSON framing.
+_PROVIDER_KEY_BODY_MAX_BYTES = 16 * 1024
+_LOOPBACK_HOST_NAMES = {"localhost", "127.0.0.1", "::1"}
 
 
 class _RequestBodyTooLarge(Exception):
@@ -184,12 +191,115 @@ async def _read_bounded_attachment_uploads(
             await upload.close()
 
 
+def _forbidden(message: str) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={"code": "REQUEST_NOT_LOCAL", "field": None, "message": message},
+    )
+
+
+def _host_name(host_header: str) -> str:
+    host = host_header.strip().lower()
+    if host.startswith("["):
+        return host[1:].partition("]")[0]
+    return host.rpartition(":")[0] if host.count(":") == 1 else host
+
+
+def _require_loopback_host_and_own_origin(
+    request: Request,
+    extra_origins: frozenset[str],
+) -> None:
+    """Host must name this machine, and any Origin must be this exact page.
+
+    The loopback Host defeats DNS rebinding (a foreign name resolved to
+    127.0.0.1). The Origin must equal ``http://<Host header>``, the page this
+    server serves, unless it is listed in REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS
+    (for a dev server); other local ports are other programs and are refused.
+    """
+    host_header = request.headers.get("host", "").strip().lower()
+    if _host_name(host_header) not in _LOOPBACK_HOST_NAMES:
+        raise _forbidden("Open the app at http://127.0.0.1 or http://localhost to change provider keys.")
+    origin = request.headers.get("origin")
+    if origin is not None:
+        normalized = origin.strip().lower()
+        if normalized != f"http://{host_header}" and normalized not in extra_origins:
+            raise _forbidden("Provider keys can only be changed from this app's own page.")
+
+
+def _require_local_browser_request(
+    request: Request,
+    extra_origins: frozenset[str],
+) -> None:
+    """Admit only this computer's own app page or a local client.
+
+    This guard is not a login. ``local_request_identity`` is a fixed identity
+    and CORS does not stop a cross-site POST that needs no preflight, so the
+    key routes check: a loopback peer, a loopback Host and the app's own Origin.
+    A request with no Origin header (a non-browser program such as curl on
+    this computer) is admitted, because anything running as this user can
+    already read the project .env file.
+    """
+    client_host = request.client.host if request.client else ""
+    try:
+        is_loopback_peer = ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        is_loopback_peer = False
+    if not is_loopback_peer:
+        raise _forbidden("Provider keys can only be changed from this computer.")
+    _require_loopback_host_and_own_origin(request, extra_origins)
+
+
+async def _read_provider_key_request(request: Request) -> tuple[object, object]:
+    """Parse the key request by hand: FastAPI's 422 would echo the input back."""
+    content_type = request.headers.get("content-type", "")
+    if content_type.split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(
+            status_code=415,
+            detail={"code": "REQUEST_INVALID", "field": None, "message": "Send the key as JSON."},
+        )
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > _PROVIDER_KEY_BODY_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "code": "REQUEST_TOO_LARGE",
+                    "field": "api_key",
+                    "message": "The request is too large to hold an Amazon Bedrock API key.",
+                },
+            )
+    try:
+        payload = json.loads(bytes(body))
+    except (ValueError, RecursionError):
+        # RecursionError: a body of deeply nested arrays fits under the size cap.
+        payload = None
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "REQUEST_INVALID",
+                "field": None,
+                "message": "Send a JSON object with api_key and region text fields.",
+            },
+        )
+    return payload.get("api_key"), payload.get("region")
+
+
+def _provider_setup_http_error(error: ProviderSetupError) -> HTTPException:
+    status_code = 403 if error.code == "WEB_SETUP_UNAVAILABLE" else 400
+    if error.code == "SAVE_FAILED":
+        status_code = 500
+    return HTTPException(status_code=status_code, detail=error.as_detail())
+
+
 def create_app(
     runtime: ReportAgentApiRuntime,
     *,
     provider_api_key: str,
     static_dir: Path | None = None,
     cors_origin_regex: str | None = None,
+    provider_setup: ProviderSetupController | None = None,
 ) -> FastAPI:
     app = FastAPI(title="RePORT Agent API")
     attachment_limits = runtime.attachment_limits
@@ -630,7 +740,7 @@ def create_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Conversation not found") from exc
-        except ThreadAlreadyRunningError as exc:
+        except (ThreadAlreadyRunningError, ModelReplacementRequiredError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except InvalidInterruptDecisionError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -682,10 +792,49 @@ def create_app(
             },
         )
 
+    if provider_setup is not None:
+        _add_provider_setup_routes(api, provider_setup)
     app.include_router(api)
     _mount_static_frontend(app, static_dir)
 
     return app
+
+
+def _add_provider_setup_routes(
+    api: APIRouter,
+    provider_setup: ProviderSetupController,
+) -> None:
+    def local_browser_only(request: Request) -> None:
+        _require_local_browser_request(request, provider_setup.extra_page_origins)
+
+    def own_page_only(request: Request) -> None:
+        _require_loopback_host_and_own_origin(request, provider_setup.extra_page_origins)
+
+    guarded = [Depends(local_browser_only)]
+
+    # The status route holds no key material (saved or not, working or not,
+    # region). It gets the Host and Origin checks, so a DNS-rebinding page is
+    # refused, but not the loopback-peer check: inside a container the page
+    # loads through the published port, so the peer is the bridge address
+    # while the Host is still 127.0.0.1 or localhost.
+    @api.get("/api/providers/status", dependencies=[Depends(own_page_only)])
+    def provider_status() -> dict[str, Any]:
+        return provider_setup.status()
+
+    @api.post("/api/providers/bedrock", dependencies=guarded)
+    async def save_bedrock_key(request: Request) -> dict[str, Any]:
+        api_key, region = await _read_provider_key_request(request)
+        try:
+            return await run_in_threadpool(provider_setup.save_bedrock, api_key, region)
+        except ProviderSetupError as error:
+            raise _provider_setup_http_error(error) from None
+
+    @api.delete("/api/providers/bedrock", dependencies=guarded)
+    def remove_bedrock_key() -> dict[str, Any]:
+        try:
+            return provider_setup.remove_bedrock()
+        except ProviderSetupError as error:
+            raise _provider_setup_http_error(error) from None
 
 
 def _mount_static_frontend(app: FastAPI, static_dir: str | Path | None) -> None:

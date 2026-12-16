@@ -60,6 +60,27 @@ Configure the providers you want in `.env`:
   [the example configuration](config/custom_models.example.json).
 - **Amazon Bedrock (optional):** `BEDROCK_API_KEY` and `BEDROCK_REGION`.
 
+### Pasting the Amazon Bedrock key in the web page
+
+- **First start:** when no provider is set up, the terminal menu shows option
+  **11. Paste an Amazon Bedrock key in the web browser instead**. Choose it, then
+  open <http://127.0.0.1:8080/> and paste the key and its region there.
+- **Long keys:** use the web page. The terminal prompt cannot take keys of 1024
+  characters or more (short-term Bedrock keys are often longer).
+- **Replace or remove:** use the **Bedrock key** button in the page header.
+- **Checking:** the app checks a key by listing models, then saves it to `.env`.
+  A key that fails the check is not saved.
+- **Expired key:** if the saved Bedrock key stops working (for example, a
+  short-term key expired) and no other provider works, the app still starts and
+  opens the key screen, so you can paste a new key. It does not stop at startup.
+- **Who can change the key:** only this computer, from the app's own page
+  (same address and port). This is a local check, not a login: any program
+  running on this computer as you can already read `.env`. To use a separate
+  dev server such as Vite, list its exact origin in
+  `REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS`, for example
+  `REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS=http://127.0.0.1:5173`.
+- **Container:** the web key screen is off in the container; set
+  `BEDROCK_API_KEY` and `BEDROCK_REGION` in the container environment instead.
 
 For a local vLLM server, run `python run_fastapi.py --reconfigure` and choose
 **Connect to a compatible endpoint**. For HPC setup, see

@@ -462,3 +462,21 @@ export interface ApiThreadState {
   diagnostics: Record<string, unknown>;
   embedding_startup_status: EmbeddingStartupStatus;
 }
+
+export interface BedrockKeyStatus {
+  configured: boolean;
+  region: string | null;
+  state: "working" | "not_working" | "not_set";
+}
+
+export interface ProviderStatus {
+  setup_required: boolean;
+  web_setup_available: boolean;
+  bedrock: BedrockKeyStatus;
+}
+
+export interface ProviderErrorDetail {
+  code: string;
+  field: "api_key" | "region" | null;
+  message: string;
+}

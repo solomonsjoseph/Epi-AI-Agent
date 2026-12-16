@@ -1,0 +1,335 @@
+import { useId, useRef, useState } from "react";
+import type { FormEvent } from "react";
+import { ApiError } from "./apiClient";
+import type { ProviderErrorDetail, ProviderStatus } from "./types";
+
+// Mirrors utils/provider_setup.py. The server checks again; this only gives
+// faster, clearer feedback before a network round trip.
+export const BEDROCK_KEY_MAX_LENGTH = 8192;
+const KEY_PATTERN = /^[A-Za-z0-9+/=_.~:-]+$/;
+const REGION_PATTERN = /^[a-z]{2}(?:-[a-z]+)+-[0-9]+$/;
+
+export const BEDROCK_REGIONS = [
+  "us-east-1",
+  "us-east-2",
+  "us-west-1",
+  "us-west-2",
+  "us-gov-east-1",
+  "us-gov-west-1",
+  "ca-central-1",
+  "sa-east-1",
+  "eu-central-1",
+  "eu-central-2",
+  "eu-west-1",
+  "eu-west-2",
+  "eu-west-3",
+  "eu-north-1",
+  "eu-south-1",
+  "eu-south-2",
+  "il-central-1",
+  "me-central-1",
+  "ap-south-1",
+  "ap-south-2",
+  "ap-northeast-1",
+  "ap-northeast-2",
+  "ap-northeast-3",
+  "ap-southeast-1",
+  "ap-southeast-2",
+  "ap-southeast-3",
+  "ap-southeast-4",
+];
+
+type Field = "api_key" | "region";
+type FieldErrors = Partial<Record<Field, string>>;
+
+interface Props {
+  status: ProviderStatus;
+  onSave: (apiKey: string, region: string) => Promise<ProviderStatus>;
+  onRemove?: () => Promise<ProviderStatus>;
+  onChanged: (status: ProviderStatus) => void;
+}
+
+function trimPasted(value: string): string {
+  const trimmed = value.trim();
+  const quote = trimmed[0];
+  if (trimmed.length >= 2 && (quote === '"' || quote === "'") && trimmed.endsWith(quote)) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function checkKey(value: string): string | null {
+  const key = trimPasted(value);
+  if (!key) {
+    return "Paste your Amazon Bedrock API key.";
+  }
+  if (key.length > BEDROCK_KEY_MAX_LENGTH) {
+    return `The key is longer than ${BEDROCK_KEY_MAX_LENGTH} characters. Check that you copied only the key.`;
+  }
+  if (!KEY_PATTERN.test(key)) {
+    return "The key contains characters an Amazon Bedrock API key never has, such as spaces or control characters. Copy the key again.";
+  }
+  return null;
+}
+
+export function providerErrorDetail(error: unknown): ProviderErrorDetail {
+  if (error instanceof ApiError) {
+    const detail = error.detail;
+    if (
+      detail &&
+      typeof detail === "object" &&
+      typeof (detail as ProviderErrorDetail).message === "string"
+    ) {
+      const { code, field, message } = detail as ProviderErrorDetail;
+      return {
+        code: typeof code === "string" ? code : "REQUEST_FAILED",
+        field: field === "api_key" || field === "region" ? field : null,
+        message,
+      };
+    }
+    return {
+      code: "REQUEST_FAILED",
+      field: null,
+      message: `The server answered with status ${error.status}. Try again.`,
+    };
+  }
+  return {
+    code: "NETWORK_FAILED",
+    field: null,
+    message: "The app server could not be reached. Check that it is running, then try again.",
+  };
+}
+
+export default function ProviderKeyForm({
+  status,
+  onSave,
+  onRemove,
+  onChanged,
+}: Props) {
+  const id = useId();
+  const keyId = `${id}-key`;
+  const keyHintId = `${id}-key-hint`;
+  const keyErrorId = `${id}-key-error`;
+  const regionId = `${id}-region`;
+  const regionErrorId = `${id}-region-error`;
+  const keyInputRef = useRef<HTMLInputElement>(null);
+  const regionSelectRef = useRef<HTMLSelectElement>(null);
+  const savedRegion = status.bedrock.region;
+  const regions =
+    savedRegion && !BEDROCK_REGIONS.includes(savedRegion)
+      ? [savedRegion, ...BEDROCK_REGIONS]
+      : BEDROCK_REGIONS;
+
+  const [apiKey, setApiKey] = useState("");
+  const [region, setRegion] = useState(savedRegion ?? "us-east-1");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isWorking, setIsWorking] = useState(false);
+  const [progress, setProgress] = useState("");
+  const [isConfirmingRemove, setIsConfirmingRemove] = useState(false);
+
+  function focusField(field: Field) {
+    (field === "api_key" ? keyInputRef : regionSelectRef).current?.focus();
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (isWorking) {
+      return;
+    }
+    const errors: FieldErrors = {};
+    const keyProblem = checkKey(apiKey);
+    if (keyProblem) {
+      errors.api_key = keyProblem;
+    }
+    if (!REGION_PATTERN.test(region)) {
+      errors.region = "Choose the AWS region of the key, such as us-east-1.";
+    }
+    setFieldErrors(errors);
+    setFormError(null);
+    if (errors.api_key || errors.region) {
+      setProgress("");
+      focusField(errors.api_key ? "api_key" : "region");
+      return;
+    }
+
+    setIsWorking(true);
+    setProgress("Checking the key with Amazon Bedrock. This takes a few seconds.");
+    try {
+      const updated = await onSave(trimPasted(apiKey), region);
+      setApiKey("");
+      setProgress("Key checked and saved. The model list is updated.");
+      onChanged(updated);
+    } catch (saveError) {
+      const detail = providerErrorDetail(saveError);
+      // Drop the rejected key from memory and the field; the user pastes again.
+      setApiKey("");
+      setProgress("");
+      if (detail.field) {
+        setFieldErrors({ [detail.field]: detail.message });
+        focusField(detail.field);
+      } else {
+        setFormError(detail.message);
+      }
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function remove() {
+    if (!onRemove || isWorking) {
+      return;
+    }
+    setIsWorking(true);
+    setFormError(null);
+    setProgress("Removing the saved key.");
+    try {
+      const updated = await onRemove();
+      setIsConfirmingRemove(false);
+      setProgress("The saved key was removed.");
+      onChanged(updated);
+    } catch (removeError) {
+      setProgress("");
+      setFormError(providerErrorDetail(removeError).message);
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  const keyDescribedBy = fieldErrors.api_key ? `${keyHintId} ${keyErrorId}` : keyHintId;
+
+  return (
+    <form
+      action="/api/providers/bedrock"
+      className="provider-key-form"
+      method="post"
+      noValidate
+      onSubmit={submit}
+    >
+      <p className="provider-key-current">
+        {status.bedrock.configured
+          ? status.bedrock.state === "working"
+            ? `A key is saved for ${status.bedrock.region ?? "an unknown region"} and works. Paste a new key to replace it.`
+            : `The saved key for ${status.bedrock.region ?? "an unknown region"} did not work. Paste a new key to replace it.`
+          : "No Amazon Bedrock key is saved yet."}
+      </p>
+
+      <div className="provider-key-field">
+        <label htmlFor={keyId}>Amazon Bedrock API key</label>
+        <input
+          aria-describedby={keyDescribedBy}
+          aria-invalid={fieldErrors.api_key ? "true" : "false"}
+          autoCapitalize="none"
+          autoComplete="new-password"
+          autoCorrect="off"
+          autoFocus
+          className="provider-key-input"
+          id={keyId}
+          name="api_key"
+          onChange={(event) => {
+            setApiKey(event.target.value);
+            if (fieldErrors.api_key) {
+              setFieldErrors((current) => ({ ...current, api_key: undefined }));
+            }
+          }}
+          ref={keyInputRef}
+          required
+          spellCheck={false}
+          type="password"
+          value={apiKey}
+        />
+        <p className="provider-key-hint" id={keyHintId}>
+          Paste the whole key. Long short-term keys work here (up to {BEDROCK_KEY_MAX_LENGTH} characters).
+          The key is checked by listing models, then saved to this project's .env file.
+        </p>
+        {fieldErrors.api_key ? (
+          <p className="provider-key-error" id={keyErrorId}>
+            <span aria-hidden="true">! </span>
+            Error: {fieldErrors.api_key}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="provider-key-field">
+        <label htmlFor={regionId}>AWS region of the key</label>
+        <select
+          aria-describedby={fieldErrors.region ? regionErrorId : undefined}
+          aria-invalid={fieldErrors.region ? "true" : "false"}
+          id={regionId}
+          name="region"
+          onChange={(event) => {
+            setRegion(event.target.value);
+            if (fieldErrors.region) {
+              setFieldErrors((current) => ({ ...current, region: undefined }));
+            }
+          }}
+          ref={regionSelectRef}
+          required
+          value={region}
+        >
+          {regions.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+        {fieldErrors.region ? (
+          <p className="provider-key-error" id={regionErrorId}>
+            <span aria-hidden="true">! </span>
+            Error: {fieldErrors.region}
+          </p>
+        ) : null}
+      </div>
+
+      {formError ? (
+        <p className="provider-key-error" role="alert">
+          <span aria-hidden="true">! </span>
+          Error: {formError}
+        </p>
+      ) : null}
+      <p className="provider-key-progress" role="status">
+        {progress}
+      </p>
+
+      <div className="provider-key-actions">
+        <button className="provider-key-save" disabled={isWorking} type="submit">
+          Check and save key
+        </button>
+        {onRemove && status.bedrock.configured && !isConfirmingRemove ? (
+          <button
+            className="provider-key-remove"
+            disabled={isWorking}
+            onClick={() => setIsConfirmingRemove(true)}
+            type="button"
+          >
+            Remove saved key
+          </button>
+        ) : null}
+      </div>
+      {onRemove && isConfirmingRemove ? (
+        <div className="provider-key-confirm" role="group" aria-labelledby={`${id}-confirm`}>
+          <p id={`${id}-confirm`}>
+            Remove the saved key? Amazon Bedrock models stop working until you save a new key.
+          </p>
+          <button
+            autoFocus
+            className="provider-key-cancel"
+            disabled={isWorking}
+            onClick={() => setIsConfirmingRemove(false)}
+            type="button"
+          >
+            Keep the key
+          </button>
+          <button
+            className="provider-key-remove"
+            disabled={isWorking}
+            onClick={() => void remove()}
+            type="button"
+          >
+            Yes, remove the key
+          </button>
+        </div>
+      ) : null}
+    </form>
+  );
+}

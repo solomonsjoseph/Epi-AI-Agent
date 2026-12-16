@@ -10,6 +10,7 @@ import type {
   RuntimeOptions,
   RuntimeSettings,
   ConversationSummary,
+  ProviderStatus,
   TablePreview,
 } from "./types";
 
@@ -442,6 +443,41 @@ async function fetchThreadExportBlob(
   return fetchBlob(fetchImpl, threadExportUrl(apiBase, threadId));
 }
 
+export async function getProviderStatus(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(apiUrl(apiBase, "/api/providers/status")),
+  );
+}
+
+// The key travels only in this POST body, never in a URL or header.
+export async function saveBedrockKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  apiKey: string,
+  region: string,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, "/api/providers/bedrock"),
+      jsonPostInit({ api_key: apiKey, region }),
+    ),
+  );
+}
+
+export async function removeBedrockKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(apiUrl(apiBase, "/api/providers/bedrock"), {
+      method: "DELETE",
+    }),
+  );
+}
+
 export function createApiClient({
   apiBase = "",
   fetchImpl = fetch,
@@ -478,6 +514,15 @@ export function createApiClient({
     },
     getRuntimeOptions() {
       return getRuntimeOptions(localFetch, apiBase);
+    },
+    getProviderStatus() {
+      return getProviderStatus(localFetch, apiBase);
+    },
+    saveBedrockKey(apiKey: string, region: string) {
+      return saveBedrockKey(localFetch, apiBase, apiKey, region);
+    },
+    removeBedrockKey() {
+      return removeBedrockKey(localFetch, apiBase);
     },
     resetThread(threadId: string) {
       return resetThread(localFetch, apiBase, threadId);
