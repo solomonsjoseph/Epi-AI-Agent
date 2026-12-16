@@ -57,6 +57,8 @@ interface Props {
   // region is only sent for Amazon Bedrock.
   onSave: (apiKey: string, region: string) => Promise<ProviderStatus>;
   onChanged: (status: ProviderStatus) => void;
+  // Closes the form without saving; its typed key goes with it.
+  onCancel: () => void;
 }
 
 function trimPasted(value: string): string {
@@ -142,7 +144,7 @@ function currentKeyText(provider: FormProvider, status: ProviderStatus): string 
     : "The saved key did not work. Paste a new key to replace it.";
 }
 
-export default function ProviderKeyForm({ provider, status, onSave, onChanged }: Props) {
+export default function ProviderKeyForm({ provider, status, onSave, onChanged, onCancel }: Props) {
   const label = PROVIDER_LABELS[provider];
   const isBedrock = provider === "bedrock";
   const id = useId();
@@ -333,6 +335,15 @@ export default function ProviderKeyForm({ provider, status, onSave, onChanged }:
       <div className="provider-key-actions">
         <button className="provider-key-save" disabled={isWorking} type="submit">
           Check and save key
+        </button>
+        {/* Disabled during a check: the row must stay to show a refusal. */}
+        <button
+          className="provider-key-cancel"
+          disabled={isWorking}
+          onClick={onCancel}
+          type="button"
+        >
+          Cancel
         </button>
         {/* Beside the button, not a form row of its own: an empty row would
             leave a gap above the button. Always mounted, so it is announced. */}

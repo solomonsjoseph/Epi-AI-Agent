@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { ApiClient } from "./apiClient";
 import ProviderKeyForm, { PROVIDER_LABELS, providerErrorDetail } from "./ProviderKeyForm";
 import type { FormProvider } from "./ProviderKeyForm";
@@ -66,6 +66,7 @@ function KeyRow({
   status,
   isOpen,
   onToggle,
+  onClose,
   onChanged,
   api,
   report,
@@ -74,6 +75,7 @@ function KeyRow({
   status: ProviderStatus;
   isOpen: boolean;
   onToggle: () => void;
+  onClose: () => void;
   onChanged: (status: ProviderStatus) => void;
   api: ProviderApi;
   report: ReportChange;
@@ -84,6 +86,7 @@ function KeyRow({
   const [isConfirmingRemove, setIsConfirmingRemove] = useState(false);
   const [isWorking, setIsWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const canChange = status.web_setup_available && row.source !== "environment";
   // Only a key this app keeps in the protected file, and only when a keychain works.
   const canMove =
@@ -131,6 +134,13 @@ function KeyRow({
     }
   }
 
+  // Cancel unmounts the form and its focused button: focus goes back to the
+  // row button, which stays.
+  function cancel() {
+    onClose();
+    toggleRef.current?.focus();
+  }
+
   function save(apiKey: string, region: string) {
     const work =
       provider === "bedrock"
@@ -162,9 +172,10 @@ function KeyRow({
             className="provider-row-toggle"
             disabled={isWorking}
             onClick={onToggle}
+            ref={toggleRef}
             type="button"
           >
-            {row.configured ? "Replace key" : "Add key"}
+            {isOpen ? "Close form" : row.configured ? "Replace key" : "Add key"}
           </button>
           {row.configured && !isConfirmingRemove ? (
             <button
@@ -222,6 +233,7 @@ function KeyRow({
       {canChange && isOpen ? (
         <div id={`${id}-form`}>
           <ProviderKeyForm
+            onCancel={cancel}
             onChanged={onChanged}
             onSave={save}
             provider={provider}
@@ -361,6 +373,7 @@ export default function ProviderSettings({ api, status, onChanged, report = pass
           isOpen={openRow === provider}
           key={provider}
           onChanged={changed}
+          onClose={() => setOpenRow(null)}
           onToggle={() => setOpenRow((current) => (current === provider ? null : provider))}
           provider={provider}
           report={report}
