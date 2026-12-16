@@ -149,6 +149,8 @@ async function acceptPlugUpload() {
   await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(clip);
   const frame = (await screen.findByTitle("Study upload preparation")) as HTMLIFrameElement;
+  // The frame can be found before the window's message listener is attached: let effects run.
+  await act(async () => undefined);
   const source = frame.contentWindow as Window;
   vi.spyOn(source, "postMessage").mockImplementation(() => undefined);
   const send = (data: unknown) =>
@@ -192,6 +194,12 @@ describe("The paperclip in the app", () => {
     expect(leases[0][1]?.method).toBe("POST");
     expect(JSON.parse(String(leases[0][1]?.body))).toEqual({ thread_id: "t1" });
     expect(picker).not.toHaveBeenCalled();
+    // Leaving the page with the window open still ends the lease, with a request that outlives it.
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    await waitFor(() => expect(releaseCalls(fetchImpl)).toHaveLength(1));
+    expect(releaseCalls(fetchImpl)[0][1]).toMatchObject({ method: "DELETE", keepalive: true });
   });
 
   it("shows why the checker cannot start and never loads its window when the lease is refused", async () => {
