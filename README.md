@@ -96,16 +96,25 @@ Configure the providers you want in `.env`:
 
 - **Keychain first:** a key saved from the web page or the terminal menu goes
   to your computer's keychain (macOS Keychain, Windows Credential Locker, or
-  the Linux Secret Service), through the `keyring` package. At startup the app
-  writes a test item there, reads it back and deletes it; only if that works is
-  the keychain used. Settings that are not secrets, such as `BEDROCK_REGION`
+  the Linux Secret Service), through the `keyring` package. Only those OS
+  backends are accepted; any other keyring backend (a third-party or
+  file-based one) is refused, and a keyring chain is narrowed to its first OS
+  backend. At startup the app writes a test item there, reads it back and
+  deletes it; only if that works is the keychain used. Settings that are not secrets, such as `BEDROCK_REGION`
   and the enabled compatible endpoint, stay in `.env`.
 - **One place only:** once a keychain write reads back the same, the app
   removes that key's line from `.env`. At startup the keychain keys are loaded
   after `.env`, so they survive a restart; a value your shell sets still wins.
-- **Fallback:** with no usable keychain (no backend, a "null" or "fail"
-  backend, or a test item that does not read back), keys go to `.env`, rewritten
-  owner-only (mode 600). The dialog says which store is in use.
+- **Fallback:** with no usable keychain (no approved backend, or a test item
+  that does not read back), keys go to `.env`, rewritten owner-only (mode 600).
+  The dialog says which store is in use.
+- **No stale keychain copy:** a save or removal while keys go to `.env` also
+  deletes that key from the keychain. If the keychain cannot be reached, the key
+  name (never the value) is recorded in `REPORT_AGENT_KEYCHAIN_TOMBSTONES` in
+  `.env`, the dialog says an older copy may remain, and that copy is never used;
+  the next start with a working keychain deletes it. At startup a `.env` value
+  that differs from the keychain's is newer, so it is used and the keychain copy
+  goes.
 - **Move to keychain:** a key that an older version saved in `.env` shows
   **Move to keychain** when a keychain works. The app writes the key to the
   keychain, reads it back, and only then deletes the `.env` line; if the
@@ -115,6 +124,12 @@ Configure the providers you want in `.env`:
   from the environment the platform injects and keeps the web page read-only.
   `REPORT_AGENT_KEYCHAIN_SERVICE` changes the keychain service name (default
   `epi-ai-agent`).
+- **Generated Python:** analysis code the model writes runs as your user with
+  the same Python, and on macOS that Python can read the app's keychain items
+  without a prompt. The code check refuses imports of `keyring`, its backend
+  libraries, `dotenv` and this app's own packages, and the analysis process gets
+  the "null" keyring backend. This is a policy check, not an operating-system
+  boundary: Guarded Local mode has none.
 - **Limits:** the upload plug reads keys from `.env` and cannot see keychain
   keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
   once for keychain access to each saved key. If the keychain gets in the way

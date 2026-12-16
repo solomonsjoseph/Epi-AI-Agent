@@ -478,6 +478,8 @@ export interface KeyStoreStatus {
   kind: "keychain" | "file" | "environment";
   message: string;
   keychain_available: boolean;
+  // Set when a keychain copy of a key could not be deleted; the app ignores it.
+  notice?: string | null;
 }
 
 export interface BedrockKeyStatus {

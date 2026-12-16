@@ -343,7 +343,10 @@ export default function ProviderSettings({ api, status, onChanged, report = pass
     <div className="provider-settings">
       {status.web_setup_available ? (
         status.key_store ? (
-          <p className="provider-key-hint provider-store-note">{status.key_store.message}</p>
+          <p className="provider-key-hint provider-store-note">
+            {status.key_store.message}
+            {status.key_store.notice ? ` ${status.key_store.notice}` : null}
+          </p>
         ) : null
       ) : (
         <p className="provider-container-note">
