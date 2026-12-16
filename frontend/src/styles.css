@@ -1488,14 +1488,27 @@ select {
   color: #24292f;
 }
 
-.message-form .attachment-composer-chip button {
+.attachment-chip-actions {
   grid-column: 2;
   grid-row: 1 / span 2;
   justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.message-form .attachment-composer-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
   border-color: #d0d7de;
   background: #ffffff;
-  padding: 5px 8px;
+  padding: 0 6px;
   color: #57606a;
+  font-size: 18px;
+  line-height: 1;
 }
 
 .attachment-status-error,

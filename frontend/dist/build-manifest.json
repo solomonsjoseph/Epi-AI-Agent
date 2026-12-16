@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-12-16T14:23:03.245320+00:00",
+  "built_at": "2026-12-16T14:39:40.548530+00:00",
   "source_sha256": {
     "frontend/index.html": "89f2b276eb183f4ebfe35982a0cac2d863da771436560c61d977e282ee15b07a",
     "frontend/package-lock.json": "a14f127c2e852575ffd49c7e3c4c5e342da58af5f92b45622f0963064b0ad1d5",
@@ -8,7 +8,7 @@
     "frontend/src/AnalysisResultReview.tsx": "ab396bb240808398d9804fc70d30bb12591d67c2fdea756e29d740d4b56252ba",
     "frontend/src/App.tsx": "93a150880236213bfa131c5b26e2dea78de14fc311dc28da61ec99d4b1d1287b",
     "frontend/src/AppShell.tsx": "08b013bdc959a1da6aa29d3d7d95fa192d48aac342a33d5b024ec790f7479d17",
-    "frontend/src/AttachmentComposer.tsx": "7d5742dbfe027d30e9588ff95deba234ec148a4c70d3e6091fc393e2ace8fcc1",
+    "frontend/src/AttachmentComposer.tsx": "4175c65bf0b2ec4a435783a33194e4446cabec12ea17305c79b7dfca915e1bdf",
     "frontend/src/AuthenticatedArtifact.tsx": "856cda138dda75661e9a949de6947a77e332650b620368fd1e1f297908a66076",
     "frontend/src/Clarification.tsx": "8b576fda7cb83fd3cb22140f272d813dcd2fe84b6822ecf99371f57101923fe6",
     "frontend/src/ClarificationTrace.tsx": "1fb2da81b39225e149791067d44be84c7afaee05744f850673f1b02440336770",
@@ -28,7 +28,7 @@
     "frontend/src/main.tsx": "c0b9e16fc9ac2b832e71b96f17e5ac6952d8720aac4f0dea420dea523cd94cb5",
     "frontend/src/messageRendering.ts": "6bbd0207f2a014e04998457768e3afb8edb075f66fe62a9100a1bc753ce4be5f",
     "frontend/src/reviewSelection.ts": "021c79c78e1ac4627a7563c848c59d36521cf227a4f7ee99ff3545ceac4a5d2f",
-    "frontend/src/styles.css": "5037f9a50bb15d28b13bb0a0f84519bbcfd0afe80d7b0abe086a747793025626",
+    "frontend/src/styles.css": "da3bd8fb8b3f4bd09401dca1ffae3fd6a4584e8a70e50f1bef89ab7ec67057f1",
     "frontend/src/types.ts": "77b04b65c76bd8a172c22c1dc01edf2fa52a308d46b8c8322ddb5cf151b35b8a",
     "frontend/src/vite-env.d.ts": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5",
     "frontend/tsconfig.json": "a043926a1c02562384a05d174123966c72d6b145b8a89201e673d31a1f024de4",

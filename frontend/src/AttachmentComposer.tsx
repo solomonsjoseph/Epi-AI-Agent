@@ -110,26 +110,45 @@ export default function AttachmentComposer({
                   Passed upload checker
                 </span>
               ) : null}
-              {onDownloadPassedFile && attachment.deidentified ? (
+              <div className="attachment-chip-actions">
+                {onDownloadPassedFile && attachment.deidentified ? (
+                  <button
+                    aria-label={`Download ${attachment.filename}`}
+                    className="attachment-download-one"
+                    disabled={disabled || downloadingPassed}
+                    onClick={() => onDownloadPassedFile(attachment.id, attachment.filename)}
+                    title="Download this file, as this app holds it, under its own name."
+                    type="button"
+                  >
+                    <svg
+                      aria-hidden="true"
+                      focusable="false"
+                      height="14"
+                      viewBox="0 0 16 16"
+                      width="14"
+                    >
+                      <path
+                        d="M8 2v8M4.5 7 8 10.5 11.5 7M3 13.5h10"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="1.6"
+                      />
+                    </svg>
+                  </button>
+                ) : null}
                 <button
-                  aria-label={`Download ${attachment.filename}`}
-                  className="attachment-download-one"
-                  disabled={disabled || downloadingPassed}
-                  onClick={() => onDownloadPassedFile(attachment.id, attachment.filename)}
-                  title="Saves this file, as this app holds it, under its own name."
+                  aria-label={`Remove ${attachment.filename}`}
+                  className="attachment-remove-one"
+                  disabled={disabled}
+                  onClick={() => void onRemove(attachment.id)}
+                  title="Remove this file from the message"
                   type="button"
                 >
-                  Download
+                  {"\u00d7"}
                 </button>
-              ) : null}
-              <button
-                aria-label={`Remove ${attachment.filename}`}
-                disabled={disabled}
-                onClick={() => void onRemove(attachment.id)}
-                type="button"
-              >
-                Remove
-              </button>
+              </div>
             </li>
           ))}
         </ul>

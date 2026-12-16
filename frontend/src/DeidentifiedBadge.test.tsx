@@ -99,6 +99,17 @@ describe("Passed upload checker badge", () => {
     expect((screen.getByRole("button", { name: "Download dataset_1.csv" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("puts a small download icon and an x side by side in one actions group, so neither hides the other", () => {
+    renderComposer(staged(true), undefined, false, false, vi.fn());
+    const download = screen.getByRole("button", { name: "Download dataset_1.csv" });
+    const remove = screen.getByRole("button", { name: "Remove dataset_1.csv" });
+    expect(download.parentElement).toBe(remove.parentElement);
+    expect(download.parentElement?.className).toBe("attachment-chip-actions");
+    expect(remove.textContent).toBe("\u00d7");
+    expect(download.textContent).toBe("");
+    expect(download.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("offers no download for plain uploads, without a handler, or while the app is busy", () => {
     const plain = renderComposer(staged(false), vi.fn());
     expect(screen.queryByRole("button", { name: "Download passed files" })).toBeNull();
