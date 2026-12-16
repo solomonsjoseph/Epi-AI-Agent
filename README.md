@@ -100,36 +100,51 @@ Configure the providers you want in `.env`:
   backends are accepted; any other keyring backend (a third-party or
   file-based one) is refused, and a keyring chain is narrowed to its first OS
   backend. At startup the app writes a test item there, reads it back and
-  deletes it; only if that works is the keychain used. Settings that are not secrets, such as `BEDROCK_REGION`
-  and the enabled compatible endpoint, stay in `.env`.
-- **One place only:** once a keychain write reads back the same, the app
-  removes that key's line from `.env`. At startup the keychain keys are loaded
-  after `.env`, so they survive a restart; a value your shell sets still wins.
+  deletes it; only if that works is the keychain used. Settings that are not
+  secrets, such as `BEDROCK_REGION` and the enabled compatible endpoint, stay
+  in `.env`.
+- **One place only:** once every keychain write reads back the same, the app
+  removes those keys' lines from `.env`. At startup the keychain keys are
+  loaded after `.env`, so they survive a restart. A native run ignores
+  `*_API_KEY` values inherited from your shell, so of the key names only
+  `AWS_BEARER_TOKEN_BEDROCK` set in the shell still wins over the keychain.
 - **Fallback:** with no usable keychain (no approved backend, or a test item
   that does not read back), keys go to `.env`, rewritten owner-only (mode 600).
   The dialog says which store is in use.
-- **No stale keychain copy:** a save or removal while keys go to `.env` also
-  deletes that key from the keychain. If the keychain cannot be reached, the key
-  name (never the value) is recorded in `REPORT_AGENT_KEYCHAIN_TOMBSTONES` in
-  `.env`, the dialog says an older copy may remain, and that copy is never used;
-  the next start with a working keychain deletes it. At startup a `.env` value
-  that differs from the keychain's is newer, so it is used and the keychain copy
-  goes.
+- **No stale keychain copy:** when the app fell back to `.env` but an approved
+  keychain exists, a save or removal also deletes that key from the keychain.
+  If that delete fails, the key name (never the value) is recorded in
+  `REPORT_AGENT_KEYCHAIN_TOMBSTONES` in `.env`, the dialog says an older copy
+  may remain, and that copy is never used; the next start with a working
+  keychain deletes it. A removal in keychain mode whose keychain delete fails
+  does the same and still removes the key. With no approved keychain at all,
+  nothing is recorded.
+- **Keychain against `.env` at startup:** without a tombstone, the keychain
+  value is used. A `.env` line with the same value is removed as a duplicate;
+  a different `.env` value is left alone and named (never shown) in a warning.
 - **Move to keychain:** a key that an older version saved in `.env` shows
   **Move to keychain** when a keychain works. The app writes the key to the
   keychain, reads it back, and only then deletes the `.env` line; if the
   read-back fails, nothing is deleted.
-- **Settings:** `REPORT_AGENT_KEY_STORE=file` always uses `.env`;
-  `REPORT_AGENT_KEY_STORE=env` (also implied inside a container) reads keys only
-  from the environment the platform injects and keeps the web page read-only.
-  `REPORT_AGENT_KEYCHAIN_SERVICE` changes the keychain service name (default
-  `epi-ai-agent`).
+- **Settings:**
+  - `REPORT_AGENT_KEY_STORE=file` always uses `.env` and never touches the
+    keychain (keyring is not even loaded). Keys saved in the keychain earlier
+    stay there and are used again if you switch back.
+  - `REPORT_AGENT_KEY_STORE=env` reads keys only from the environment the
+    platform injects; the web page is read-only and the terminal menu refuses
+    to save a key. Inside a container the web page is read-only too.
+  - `REPORT_AGENT_KEYCHAIN_SERVICE` changes the keychain service name (default
+    `epi-ai-agent`). Keys saved under the old name stay there and are not
+    loaded; save them again, or switch back to the old name first.
 - **Generated Python:** analysis code the model writes runs as your user with
   the same Python, and on macOS that Python can read the app's keychain items
-  without a prompt. The code check refuses imports of `keyring`, its backend
-  libraries, `dotenv` and this app's own packages, and the analysis process gets
-  the "null" keyring backend. This is a policy check, not an operating-system
-  boundary: Guarded Local mode has none.
+  without a prompt. The code check refuses imports of `keyring`, `keyrings`,
+  `secretstorage`, `jeepney`, `win32ctypes`, `dotenv`, every top-level package
+  and module of this repository, and the indirect importers `importlib`,
+  `builtins`, `pkgutil`, `runpy` and `__import__`. The analysis process also
+  gets the "null" keyring backend. This is a policy check, not an
+  operating-system boundary: Guarded Local mode has none, and bypasses exist
+  (for example through `sys.modules` or objects the allowed libraries expose).
 - **Limits:** the upload plug reads keys from `.env` and cannot see keychain
   keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
   once for keychain access to each saved key. If the keychain gets in the way
