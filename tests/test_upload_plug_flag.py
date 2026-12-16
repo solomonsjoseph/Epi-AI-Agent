@@ -328,7 +328,7 @@ def test_no_request_model_accepts_the_flag_or_a_record() -> None:
         assert model.model_config.get("extra") == "forbid", model.__name__
         for name in CLIENT_FIELDS:
             assert name not in model.model_fields, (model.__name__, name)
-    record = {"contract": "5", "method": "safe_harbor", "columns": []}
+    record = {"contract": "6", "method": "safe_harbor", "columns": []}
     for name, value in (("deidentified", True), ("deidentification", record), ("record", record)):
         with pytest.raises(ValidationError):
             server.PlugAttachmentRequest.model_validate({"handle": "h" * 32, name: value})
@@ -539,7 +539,7 @@ def _plug_record(**override) -> dict:
             _record_column("visit_date", "date", "year only"),
             _record_column("sbp", "keep", "unchanged"),
         ],
-        "contract": "5",
+        "contract": "6",
         "gate": SENTINELS["gate"],
         "method": "safe_harbor",
         "model": SENTINELS["model"],
@@ -584,7 +584,7 @@ def _plug_settings(members: list[tuple[str, str, bytes]], record: dict | None = 
             bundle.writestr(info, content)
     archive = buffer.getvalue()
     manifest = {
-        "contract": "5",
+        "contract": "6",
         "record": {
             "path": "record/columns.json",
             "mime": "application/json",

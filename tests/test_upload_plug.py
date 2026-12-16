@@ -28,6 +28,8 @@ from utils.attachment_artifacts import AttachmentLimits
 from utils.upload_plug import UploadPlugSettings
 
 THREAD_ID = "thread-1"
+# A conversation id as the app makes them (uuid4 hex): the only kind a key lease accepts.
+LEASE_THREAD = "0123456789abcdef" * 2
 
 
 @dataclass
@@ -40,7 +42,7 @@ class FakeRuntime:
     deidentification: list[dict | None] = field(default_factory=list)
 
     def authorize_thread(self, identity, thread_id: str) -> None:
-        if thread_id != THREAD_ID:
+        if thread_id not in {THREAD_ID, LEASE_THREAD}:
             raise KeyError(thread_id)
 
     def runtime_info(self) -> RuntimeInfo:
@@ -142,8 +144,8 @@ DATASET = b"id,year,visit\n" + b"".join(
 DICTIONARY = json.dumps(
     {"variables": [{"name": "year", "label": "Year of visit"}] * 40}
 ).encode()
-# Since contract 4: dictionary, forms and metadata arrive byte for byte as uploaded, so a PDF form
-# arrives as a PDF. Staging needs only its signature.
+# A PDF form arrives as a PDF (the checker rewrites only its author fields). Staging needs only
+# its signature.
 FORM_PDF = b"%PDF-1.4\n% synthetic blank form\n" + b"0" * 64 + b"\n%%EOF\n"
 # Since contract 4 the researcher's own file names are kept (spaces, parentheses and all).
 DATASET_PATH = "dataset/Riverbend Heart (v2)_DATA.csv"
@@ -232,7 +234,7 @@ def _record_body(members=MEMBERS, **override) -> dict:
             risk.append(_risk(file))
     return {
         "columns": columns,
-        "contract": "5",
+        "contract": "6",
         "gate": "0.44.0",
         "method": "safe_harbor",
         "model": "test-model",
@@ -266,7 +268,7 @@ def _size_bound(members, record: bytes | None = None) -> int:
     return sum(len(content) for _path, content in entries) + 22 + sum(76 + 2 * len(path) for path, _c in entries)
 
 
-def _manifest(members=MEMBERS, archive: bytes | None = None, contract="5", record: bytes | None = None) -> dict:
+def _manifest(members=MEMBERS, archive: bytes | None = None, contract="6", record: bytes | None = None) -> dict:
     record = _record(members) if record is None else record
     archive = _member_zip(members, record=record) if archive is None else archive
     return {
@@ -306,7 +308,7 @@ def _patch_first_entry(
 
 
 class FakePlug:
-    """A contract-5 plug: the manifest at the delivery URL, the ZIP at ``/archive``."""
+    """A contract-6 plug: the manifest at the delivery URL, the ZIP at ``/archive``."""
 
     def __init__(
         self,
@@ -379,7 +381,7 @@ def test_plug_on_reports_origin_only() -> None:
     limits = AttachmentLimits()
     assert client.get("/api/upload-plug").json() == {
         "origin": PLUG_URL,
-        "contract": "5",
+        "contract": "6",
         "caps": {
             "max_files": limits.max_files_per_message,
             "max_file_bytes": limits.max_bytes,
@@ -431,7 +433,7 @@ def test_plug_pull_unzips_and_stages_members_under_their_uploaded_names() -> Non
         f"/v1/deliveries/{HANDLE}",
         f"/v1/deliveries/{HANDLE}/archive",
     ]
-    assert all(r.headers["x-gate-contract"] == "5" for r in plug.requests)
+    assert all(r.headers["x-gate-contract"] == "6" for r in plug.requests)
     assert all(r.url.params["thread_id"] == THREAD_ID for r in plug.requests)
 
 
@@ -494,7 +496,7 @@ def test_plain_upload_is_never_flagged_even_if_the_form_asks(
     "extra",
     [
         {"deidentified": True},
-        {"record": {"contract": "5", "columns": []}},
+        {"record": {"contract": "6", "columns": []}},
         {"deidentification": {"method": "safe_harbor", "kept_columns": 0, "changed_columns": []}},
     ],
 )
@@ -743,7 +745,7 @@ def test_plug_malformed_manifest_is_not_fetched(change) -> None:
     assert not plug.archive_requested
 
 
-@pytest.mark.parametrize("contract", ["1", "3", "4", 5, "5.0", None])
+@pytest.mark.parametrize("contract", ["1", "3", "4", "5", 6, "6.0", None])
 def test_plug_manifest_on_another_contract_is_a_mismatch(contract) -> None:
     manifest = _manifest()
     if contract is None:
@@ -1261,12 +1263,13 @@ RECORD_CHANGES = {
     "extra-key": lambda b: b.update(tallies=[]),
     "contract-3": lambda b: b.update(contract="3"),
     "contract-4": lambda b: b.update(contract="4"),
-    "contract-int": lambda b: b.update(contract=5),
+    "contract-5": lambda b: b.update(contract="5"),
+    "contract-int": lambda b: b.update(contract=6),
     "method-unknown": lambda b: b.update(method="limited_data_set"),
     "method-case": lambda b: b.update(method="Safe_Harbor"),
     "method-list": lambda b: b.update(method=["safe_harbor"]),
     "method-object": lambda b: b.update(method={}),
-    "contract-list": lambda b: b.update(contract=["5"]),
+    "contract-list": lambda b: b.update(contract=["6"]),
     "model-long": lambda b: b.update(model=LONG),
     "model-not-text": lambda b: b.update(model=None),
     "prompt-version-int": lambda b: b.update(prompt_version=1),
@@ -1554,7 +1557,7 @@ def test_required_with_a_plug_behaves_as_a_plug() -> None:
     settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug), required=True)
     client = TestClient(create_app(runtime, provider_api_key="unused", upload_plug=settings))
     info = client.get("/api/upload-plug").json()
-    assert info["origin"] == PLUG_URL and info["contract"] == "5"
+    assert info["origin"] == PLUG_URL and info["contract"] == "6"
     response = client.post(
         f"/api/threads/{THREAD_ID}/attachments",
         files=[("files", ("raw.csv", b"name\nJane\n", "text/csv"))],
@@ -1604,3 +1607,422 @@ def test_only_checked_data_tables_count_against_the_data_cap(monkeypatch) -> Non
     for raw, kept in (("0", 1), ("-5", 1), ("250", 100), ("25", 25)):
         monkeypatch.setenv("REPORT_AGENT_ATTACHMENT_MAX_GATE_DATA_FILES", raw)
         assert AttachmentLimits.from_env().max_gate_data_files == kept
+
+
+# --- Key lease (contract 6) ----------------------------------------------------
+#
+# When the upload window opens, the app lends the plug the key of the provider the
+# conversation's model runs on (PUT), and releases it when the window closes (DELETE).
+# The key never reaches the browser, a log line, a response or an exception.
+
+import logging
+import traceback
+
+from utils.upload_plug import (
+    LeaseKey,
+    UploadPlugError,
+    lease_upload_key,
+    release_upload_key,
+)
+
+FAKE_KEY = "FAKE-KEY-0001-lease-canary-7c1e"
+LEASE_PATH = f"/v1/threads/{LEASE_THREAD}/lease"
+APP_ORIGIN = {"Origin": "http://127.0.0.1:8080"}
+UNSUPPORTED = (
+    "LEASE_PROVIDER_UNSUPPORTED: The PHI checker can use only an Anthropic or Amazon Bedrock key. "
+    "Add one in User > Add API key."
+)
+NO_KEY = "LEASE_NO_KEY: Add an Anthropic or Amazon Bedrock key in User > Add API key first."
+
+
+class FakeLeasePlug:
+    """The plug's lease routes: answers ``status`` (or raises ``error``) and records every request."""
+
+    def __init__(self, status: int = 204, *, body: bytes = b"", error: Exception | None = None):
+        self.status = status
+        self.body = body
+        self.error = error
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        request.read()
+        self.requests.append(request)
+        if self.error is not None:
+            raise self.error
+        if request.headers.get("authorization") != f"Bearer {SECRET}":
+            return httpx.Response(401)
+        return httpx.Response(self.status, content=self.body)
+
+
+def _lease_client(
+    plug: FakeLeasePlug,
+    lease: LeaseKey | Exception | None = None,
+    *,
+    client: tuple[str, int] = ("127.0.0.1", 50000),
+    base_url: str = "http://127.0.0.1:8080",
+) -> tuple[TestClient, list[str]]:
+    """A loopback client for an app whose resolver answers ``lease`` (a key, or an error to
+    raise). Returns the client and the thread ids the resolver was asked for."""
+    asked: list[str] = []
+
+    def resolve(_identity, thread_id: str) -> LeaseKey:
+        asked.append(thread_id)
+        if isinstance(lease, Exception):
+            raise lease
+        return lease or LeaseKey(provider="anthropic", key=FAKE_KEY)
+
+    settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug))
+    app = create_app(
+        FakeRuntime(), provider_api_key="unused", upload_plug=settings, upload_plug_lease_key=resolve
+    )
+    return TestClient(app, base_url=base_url, client=client), asked
+
+
+def _lease(client: TestClient, thread: str = LEASE_THREAD, headers: dict | None = None):
+    return client.post("/api/upload-plug/lease", json={"thread_id": thread}, headers=headers or APP_ORIGIN)
+
+
+def _release(client: TestClient, thread: str = LEASE_THREAD, headers: dict | None = None):
+    return client.delete(f"/api/upload-plug/lease/{thread}", headers=headers or APP_ORIGIN)
+
+
+@pytest.mark.parametrize(
+    ("lease", "body"),
+    [
+        (LeaseKey(provider="anthropic", key=FAKE_KEY), {"provider": "anthropic", "key": FAKE_KEY}),
+        (
+            LeaseKey(provider="bedrock", key=FAKE_KEY, region="us-east-1"),
+            {"provider": "bedrock", "key": FAKE_KEY, "region": "us-east-1"},
+        ),
+    ],
+    ids=["anthropic", "bedrock"],
+)
+def test_lease_sends_the_exact_put_and_never_shows_the_key(caplog, lease, body) -> None:
+    caplog.set_level(logging.DEBUG)
+    plug = FakeLeasePlug()
+    client, asked = _lease_client(plug, lease)
+
+    response = _lease(client)
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert asked == [LEASE_THREAD]
+    [sent] = plug.requests
+    assert sent.method == "PUT"
+    assert str(sent.url) == PLUG_URL + LEASE_PATH  # no query string
+    assert sent.headers["authorization"] == f"Bearer {SECRET}"
+    assert sent.headers["x-gate-contract"] == "6"
+    assert sent.headers["content-type"] == "application/json"
+    assert json.loads(sent.content) == body  # the region only for Amazon Bedrock
+    assert FAKE_KEY not in caplog.text
+    assert FAKE_KEY not in response.text
+
+
+def test_lease_key_is_not_in_its_repr() -> None:
+    lease = LeaseKey(provider="bedrock", key=FAKE_KEY, region="us-east-1")
+    assert FAKE_KEY not in repr(lease)
+    assert FAKE_KEY not in str(lease)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"provider": "openai", "key": FAKE_KEY},
+        {"provider": "anthropic", "key": ""},
+        {"provider": "bedrock", "key": FAKE_KEY},
+        {"provider": "anthropic", "key": FAKE_KEY, "region": "us-east-1"},
+    ],
+    ids=["other-provider", "empty-key", "bedrock-without-region", "anthropic-with-region"],
+)
+def test_lease_key_refuses_a_bad_shape_without_naming_the_key(fields) -> None:
+    with pytest.raises(ValueError) as caught:
+        LeaseKey(**fields)
+    assert FAKE_KEY not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        (UploadPlugError("LEASE_PROVIDER_UNSUPPORTED", UNSUPPORTED.split(": ", 1)[1]), UNSUPPORTED),
+        (UploadPlugError("LEASE_NO_KEY", NO_KEY.split(": ", 1)[1]), NO_KEY),
+    ],
+    ids=["provider-unsupported", "no-key"],
+)
+def test_lease_with_no_usable_key_says_why_and_never_calls_the_plug(error, detail) -> None:
+    plug = FakeLeasePlug()
+    client, _asked = _lease_client(plug, error)
+    response = _lease(client)
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail}
+    assert plug.requests == []
+
+
+def test_lease_without_a_resolver_is_no_key() -> None:
+    plug = FakeLeasePlug()
+    settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug))
+    app = create_app(FakeRuntime(), provider_api_key="unused", upload_plug=settings)
+    client = TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 50000))
+    response = _lease(client)
+    assert (response.status_code, response.json()) == (422, {"detail": NO_KEY})
+    assert plug.requests == []
+
+
+KEYLIKE_BODY = f"region eu-west-9 not allowed for key {FAKE_KEY}".encode()
+
+
+@pytest.mark.parametrize(
+    ("plug", "status", "detail"),
+    [
+        (FakeLeasePlug(401), 422, "PLUG_REJECTED: the upload plug refused this app's credentials"),
+        (FakeLeasePlug(403), 422, "PLUG_REJECTED: the upload plug refused this app's credentials"),
+        (FakeLeasePlug(409, body=KEYLIKE_BODY), 422, "CONTRACT_MISMATCH: the upload plug uses a different contract version"),
+        (FakeLeasePlug(422, body=KEYLIKE_BODY), 422, "PLUG_REJECTED: the upload plug refused the key lease"),
+        (FakeLeasePlug(400), 422, "PLUG_REJECTED: the upload plug refused the key lease"),
+        (FakeLeasePlug(404), 422, "PLUG_REJECTED: the upload plug refused the key lease"),
+        (FakeLeasePlug(200), 422, "PLUG_REJECTED: the upload plug refused the key lease"),
+        (FakeLeasePlug(307), 422, "PLUG_REJECTED: the upload plug refused the key lease"),
+        (FakeLeasePlug(500, body=KEYLIKE_BODY), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+        (FakeLeasePlug(502), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+        (FakeLeasePlug(503), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+        (FakeLeasePlug(504), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+        (FakeLeasePlug(error=httpx.ConnectError(f"refused {FAKE_KEY}")), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+        (FakeLeasePlug(error=httpx.ReadTimeout(f"slow {FAKE_KEY}")), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+    ],
+    ids=[
+        "401", "403", "409", "422-region", "400", "404", "200-not-204", "redirect-not-followed",
+        "500", "502", "503", "504", "connect-error", "timeout",
+    ],
+)
+def test_lease_plug_answers_map_to_fixed_codes(caplog, plug, status, detail) -> None:
+    caplog.set_level(logging.DEBUG)
+    client, _asked = _lease_client(plug)
+    response = _lease(client)
+    assert (response.status_code, response.json()) == (status, {"detail": detail})
+    assert len(plug.requests) == 1  # one try, no redirect followed
+    assert FAKE_KEY not in response.text
+    assert FAKE_KEY not in caplog.text
+    assert "eu-west-9" not in response.text  # nothing the plug wrote is passed on
+
+
+def test_lease_failure_carries_no_request_and_no_key() -> None:
+    # The httpx error holds the request, whose body holds the key: it must not be chained.
+    plug = FakeLeasePlug(error=httpx.ConnectError(f"refused {FAKE_KEY}"))
+    settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug))
+    with pytest.raises(UploadPlugError) as caught:
+        lease_upload_key(settings, LEASE_THREAD, LeaseKey(provider="anthropic", key=FAKE_KEY))
+    assert caught.value.code == "PLUG_UNREACHABLE"
+    assert caught.value.__context__ is None and caught.value.__cause__ is None
+    assert FAKE_KEY not in "".join(traceback.format_exception(caught.value))
+
+
+def test_lease_calls_refuse_an_id_the_app_did_not_make_before_any_request() -> None:
+    plug = FakeLeasePlug()
+    settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug))
+    for thread in ("../deliveries", THREAD_ID, LEASE_THREAD.upper(), LEASE_THREAD + "0"):
+        with pytest.raises(UploadPlugError):
+            lease_upload_key(settings, thread, LeaseKey(provider="anthropic", key=FAKE_KEY))
+        with pytest.raises(UploadPlugError):
+            release_upload_key(settings, thread)
+    assert plug.requests == []
+
+
+def test_lease_calls_use_a_short_timeout_and_no_proxy_settings(monkeypatch) -> None:
+    seen: list[dict] = []
+    real_client = httpx.Client
+
+    def recording_client(**kwargs):
+        seen.append(kwargs)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr("utils.upload_plug.httpx.Client", recording_client)
+    plug = FakeLeasePlug()
+    settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug))
+    lease_upload_key(settings, LEASE_THREAD, LeaseKey(provider="anthropic", key=FAKE_KEY))
+    release_upload_key(settings, LEASE_THREAD)
+    assert [(k["timeout"], k["trust_env"], k["follow_redirects"]) for k in seen] == [(10.0, False, False)] * 2
+
+
+@pytest.mark.parametrize(
+    ("thread", "body", "headers", "status"),
+    [
+        ("other" * 6 + "ab", None, None, 404),  # not hex
+        ("f" * 32, None, None, 404),  # well formed, not a conversation here
+        (THREAD_ID, None, None, 404),  # a conversation, but not an id this app makes
+        (None, {"thread_id": LEASE_THREAD, "key": FAKE_KEY}, None, 400),  # extra field
+        (None, {"thread_id": 7}, None, 400),
+        (None, [LEASE_THREAD], None, 400),
+        (None, {"thread_id": LEASE_THREAD + " " * 1100}, None, 413),
+        (None, "text", {"Content-Type": "text/plain"}, 415),
+    ],
+    ids=["not-hex", "unknown", "not-app-made", "extra-field", "not-text", "not-object", "too-large", "not-json"],
+)
+def test_lease_request_is_checked_before_the_plug_is_called(thread, body, headers, status) -> None:
+    plug = FakeLeasePlug()
+    client, asked = _lease_client(plug)
+    if thread is not None:
+        response = _lease(client, thread)
+    elif isinstance(body, str):
+        response = client.post("/api/upload-plug/lease", content=body, headers={**APP_ORIGIN, **headers})
+    else:
+        response = client.post("/api/upload-plug/lease", json=body, headers=APP_ORIGIN)
+    assert response.status_code == status
+    assert FAKE_KEY not in response.text
+    assert asked == [] and plug.requests == []
+
+
+GUARD_CASES = {
+    "foreign-origin": ({"Origin": "http://evil.example"}, ("127.0.0.1", 50000), "http://127.0.0.1:8080"),
+    "other-local-port": ({"Origin": "http://127.0.0.1:5173"}, ("127.0.0.1", 50000), "http://127.0.0.1:8080"),
+    "rebinding-host": ({"Origin": "http://evil.example:8080"}, ("127.0.0.1", 50000), "http://evil.example:8080"),
+    "remote-peer": (APP_ORIGIN, ("192.0.2.7", 50000), "http://127.0.0.1:8080"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GUARD_CASES))
+@pytest.mark.parametrize("route", ["lease", "release"])
+def test_lease_routes_refuse_foreign_pages_hosts_and_peers(case, route) -> None:
+    headers, peer, base_url = GUARD_CASES[case]
+    plug = FakeLeasePlug()
+    client, asked = _lease_client(plug, client=peer, base_url=base_url)
+    response = (_lease if route == "lease" else _release)(client, headers=headers)
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "REQUEST_NOT_LOCAL"
+    assert asked == [] and plug.requests == []
+
+
+def test_lease_routes_admit_a_local_client_with_no_origin() -> None:
+    plug = FakeLeasePlug()
+    client, _asked = _lease_client(plug)
+    assert client.post("/api/upload-plug/lease", json={"thread_id": LEASE_THREAD}).status_code == 204
+    assert client.delete(f"/api/upload-plug/lease/{LEASE_THREAD}").status_code == 204
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [UploadPlugSettings(), UploadPlugSettings(required=True)],
+    ids=["plug-off", "required-unconfigured"],
+)
+def test_lease_routes_are_404_without_a_plug(settings) -> None:
+    app = create_app(FakeRuntime(), provider_api_key="unused", upload_plug=settings)
+    client = TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 50000))
+    assert _lease(client).status_code == 404
+    assert _release(client).status_code == 404
+
+
+def test_release_sends_a_bare_delete_and_is_idempotent() -> None:
+    plug = FakeLeasePlug()
+    client, asked = _lease_client(plug)
+    assert _release(client).status_code == 204
+    assert _release(client).status_code == 204
+    assert asked == []  # a release reads no key
+    assert [(r.method, str(r.url), r.content) for r in plug.requests] == [("DELETE", PLUG_URL + LEASE_PATH, b"")] * 2
+    assert all(r.headers["x-gate-contract"] == "6" for r in plug.requests)
+    assert all(r.headers["authorization"] == f"Bearer {SECRET}" for r in plug.requests)
+
+
+@pytest.mark.parametrize(
+    "plug",
+    [FakeLeasePlug(500, body=KEYLIKE_BODY), FakeLeasePlug(409), FakeLeasePlug(error=httpx.ConnectError("down"))],
+    ids=["500", "409", "unreachable"],
+)
+def test_release_never_fails_the_page_and_logs_one_line_without_ids(caplog, plug) -> None:
+    caplog.set_level(logging.DEBUG, logger="api.server")
+    client, _asked = _lease_client(plug)
+    response = _release(client)
+    assert response.status_code == 204
+    lines = [r.getMessage() for r in caplog.records if r.name == "api.server"]
+    assert len(lines) == 1 and lines[0].startswith("The upload checker did not confirm a key lease release")
+    assert LEASE_THREAD not in lines[0] and SECRET not in lines[0]
+
+
+def test_release_of_an_unknown_or_malformed_conversation_is_404_and_calls_no_plug() -> None:
+    plug = FakeLeasePlug()
+    client, _asked = _lease_client(plug)
+    assert _release(client, "f" * 32).status_code == 404
+    assert _release(client, THREAD_ID).status_code == 404
+    assert plug.requests == []
+
+
+# Which key is lent: the key of the provider the conversation's model runs on, read the way
+# that model's own calls read it (api.app.upload_plug_lease_key).
+
+
+def _profile(provider: str):
+    from types import SimpleNamespace
+
+    from utils.model_runtime_profiles import MODEL_RUNTIME_PROFILES
+
+    if provider == "anthropic":
+        return MODEL_RUNTIME_PROFILES["claude-sonnet-5"]
+    if provider == "openai":
+        return MODEL_RUNTIME_PROFILES["gpt-5.4"]
+    if provider == "anthropic-keyless":
+        # a registered Anthropic-style endpoint that names no key: the app would use a placeholder
+        return SimpleNamespace(provider="anthropic", api_key_env="", api_key_required=False)
+    # Bedrock, OpenRouter and compatible endpoints are registered at run time; the lease
+    # reads only the provider of such a profile.
+    env = {"bedrock": "BEDROCK_API_KEY"}.get(provider, "OTHER_KEY")
+    return SimpleNamespace(provider=provider, api_key_env=env, api_key_required=True)
+
+
+def _lent(profile, environ: dict) -> LeaseKey:
+    from api.app import upload_plug_lease_key
+
+    return upload_plug_lease_key(profile, environ)
+
+
+OTHER_KEY = "FAKE-KEY-0002-other"
+
+
+@pytest.mark.parametrize(
+    ("environ", "key"),
+    [
+        ({"BEDROCK_API_KEY": FAKE_KEY, "BEDROCK_REGION": "eu-west-1"}, FAKE_KEY),
+        ({"AWS_BEARER_TOKEN_BEDROCK": FAKE_KEY, "AWS_REGION": "eu-west-1"}, FAKE_KEY),
+        # the app's own precedence: BEDROCK_API_KEY first, BEDROCK_REGION first
+        (
+            {"BEDROCK_API_KEY": FAKE_KEY, "AWS_BEARER_TOKEN_BEDROCK": OTHER_KEY, "BEDROCK_REGION": "eu-west-1", "AWS_REGION": "us-east-1"},
+            FAKE_KEY,
+        ),
+    ],
+    ids=["bedrock-api-key", "bearer-token-name", "precedence"],
+)
+def test_a_bedrock_conversation_lends_the_bedrock_key_and_region(environ, key) -> None:
+    lease = _lent(_profile("bedrock"), environ)
+    assert lease.body() == {"provider": "bedrock", "key": key, "region": "eu-west-1"}
+
+
+def test_an_anthropic_conversation_lends_the_anthropic_key() -> None:
+    environ = {"ANTHROPIC_API_KEY": FAKE_KEY, "BEDROCK_API_KEY": OTHER_KEY, "BEDROCK_REGION": "us-east-1"}
+    assert _lent(_profile("anthropic"), environ).body() == {"provider": "anthropic", "key": FAKE_KEY}
+
+
+@pytest.mark.parametrize("provider", ["openai", "openrouter", "openai_compatible"])
+def test_another_provider_is_unsupported_even_with_an_anthropic_key_saved(provider) -> None:
+    environ = {"OTHER_KEY": OTHER_KEY, "ANTHROPIC_API_KEY": FAKE_KEY}
+    with pytest.raises(UploadPlugError) as caught:
+        _lent(_profile(provider), environ)
+    assert (caught.value.code, f"{caught.value.code}: {caught.value.message}") == ("LEASE_PROVIDER_UNSUPPORTED", UNSUPPORTED)
+
+
+@pytest.mark.parametrize(
+    ("provider", "environ"),
+    [
+        (None, {"ANTHROPIC_API_KEY": FAKE_KEY}),  # the conversation's model has no usable key
+        ("anthropic", {}),
+        ("anthropic", {"ANTHROPIC_API_KEY": "   "}),
+        ("anthropic-keyless", {"ANTHROPIC_API_KEY": FAKE_KEY}),
+        ("bedrock", {"BEDROCK_REGION": "us-east-1"}),
+        ("bedrock", {"BEDROCK_API_KEY": FAKE_KEY}),  # no region
+        ("bedrock", {"BEDROCK_API_KEY": FAKE_KEY, "BEDROCK_REGION": "not a region"}),
+    ],
+    ids=["model-not-usable", "anthropic-missing", "anthropic-blank", "anthropic-placeholder", "bedrock-missing", "bedrock-no-region", "bedrock-bad-region"],
+)
+def test_no_usable_key_is_no_key(monkeypatch, provider, environ) -> None:
+    # A key in the process environment is never a fallback: only the app's own mapping counts.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", OTHER_KEY)
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", OTHER_KEY)
+    with pytest.raises(UploadPlugError) as caught:
+        _lent(_profile(provider) if provider else None, environ)
+    assert f"{caught.value.code}: {caught.value.message}" == NO_KEY
+    assert caught.value.__context__ is None or FAKE_KEY not in str(caught.value.__context__)

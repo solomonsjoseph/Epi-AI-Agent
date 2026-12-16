@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from urllib.parse import quote
 
 from dotenv import dotenv_values
+import httpx
 import keyring
 import keyring.backend
 import keyring.backends.chainer
@@ -66,6 +67,7 @@ from utils.provider_setup import (
 )
 import utils.provider_startup
 from utils.provider_startup import DiscoveredModelMetadata, ProviderCredentialError
+from utils.upload_plug import UploadPlugSettings
 import run_fastapi
 
 
@@ -639,7 +641,7 @@ def _app_environ(root: Path, **extra: str) -> dict[str, str]:
 
 @pytest.fixture
 def web(tmp_path):
-    def make(*, discoverer=None, verifier=None, compatible_discoverer=None, key_store=None, **extra: str):
+    def make(*, discoverer=None, verifier=None, compatible_discoverer=None, key_store=None, upload_plug=None, **extra: str):
         environ = _app_environ(tmp_path, **extra)
         app = build_application(
             environ=environ,
@@ -649,6 +651,7 @@ def web(tmp_path):
             provider_verifier=verifier or FakeVerifier(),
             compatible_discoverer=compatible_discoverer or FakeCompatibleDiscoverer(),
             key_store=key_store,
+            upload_plug=upload_plug,
         )
         client = TestClient(app, base_url="http://127.0.0.1:8080", client=("127.0.0.1", 50000))
         return client, environ
@@ -657,6 +660,34 @@ def web(tmp_path):
 
 
 SAME_ORIGIN = {"Origin": "http://127.0.0.1:8080"}
+
+
+class LeasePlug:
+    """The upload checker's lease route (contract 6): records each PUT body, answers 204."""
+
+    def __init__(self) -> None:
+        self.bodies: list[dict] = []
+        self.settings = UploadPlugSettings(
+            url="http://127.0.0.1:8090", secret="s" * 40, transport=httpx.MockTransport(self)
+        )
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.bodies.append(json.loads(request.read()))
+        return httpx.Response(204)
+
+
+def _new_conversation(client) -> str:
+    created = client.post("/api/threads")
+    assert created.status_code == 200, created.text
+    return created.json()["thread_id"]
+
+
+def _open_upload_window(client, thread_id: str) -> "httpx.Response":
+    """The app lends the plug a key for this conversation's upload window, or says why not."""
+    return client.post("/api/upload-plug/lease", json={"thread_id": thread_id}, headers=SAME_ORIGIN)
+
+
+LEASE_NO_KEY = "LEASE_NO_KEY: Add an Anthropic or Amazon Bedrock key in User > Add API key first."
 
 
 def _padded_body(key: str, size: int) -> bytes:
@@ -673,7 +704,8 @@ def _padded_body(key: str, size: int) -> bytes:
     ids=["key_2288", "key_8192", "key_8192_body_16384_bytes"],
 )
 def test_key_screen_starts_with_no_model_then_save_and_remove_refresh_the_model_list(web, tmp_path, caplog, key_length, body_size):
-    client, environ = web()
+    plug = LeasePlug()
+    client, environ = web(upload_plug=plug.settings)
     key = fake_key(key_length)
     if body_size is None:
         save_request = {"json": {"api_key": key, "region": "us-east-1"}, "headers": SAME_ORIGIN}
@@ -708,6 +740,14 @@ def test_key_screen_starts_with_no_model_then_save_and_remove_refresh_the_model_
     assert client.get("/api/runtime/options").json()["defaults"]["model_name"] == "bedrock:amazon.nova-micro-v1:0"
     assert digest(stored(tmp_path, "BEDROCK_API_KEY")) == digest(key)
     assert digest(environ.get("BEDROCK_API_KEY")) == digest(key)
+    # The upload checker borrows the saved key and region for the window (contract 6).
+    thread_id = _new_conversation(client)
+    lease = _open_upload_window(client, thread_id)
+    assert (lease.status_code, lease.content) == (204, b"")
+    assert [(body["provider"], digest(body["key"]), body["region"]) for body in plug.bodies] == [
+        ("bedrock", digest(key), "us-east-1")
+    ]
+    assert CANARY not in lease.text and CANARY not in caplog.text
     app_env = tmp_path / "config" / "app.env"
     app_env.parent.mkdir()
     # A copy of the saved region (ours) and a shared setting that differs.
@@ -723,6 +763,9 @@ def test_key_screen_starts_with_no_model_then_save_and_remove_refresh_the_model_
     assert client.get("/api/runtime/options").json()["models"] == []
     assert stored(tmp_path, "BEDROCK_API_KEY") is None
     assert "BEDROCK_API_KEY" not in environ
+    # A removed key counts at the next window open: nothing is lent.
+    assert _open_upload_window(client, thread_id).json() == {"detail": LEASE_NO_KEY}
+    assert len(plug.bodies) == 1
 
 
 def _key_requests(key: str) -> dict[str, dict]:
@@ -1004,7 +1047,12 @@ def _model_ids(client) -> list[str]:
 )
 def test_provider_key_save_refreshes_the_model_list_and_remove_takes_it_away(web, tmp_path, caplog, provider, env_name, expected_default):
     verifier = FakeVerifier()
-    client, environ = web(verifier=verifier, REPORT_AGENT_CUSTOM_MODELS_PATH=_write_endpoint_registry(tmp_path))
+    plug = LeasePlug()
+    client, environ = web(
+        verifier=verifier,
+        upload_plug=plug.settings,
+        REPORT_AGENT_CUSTOM_MODELS_PATH=_write_endpoint_registry(tmp_path),
+    )
     key = fake_provider_key(seed=3)
     caplog.set_level(logging.DEBUG)
     assert _model_ids(client) == []
@@ -1024,7 +1072,19 @@ def test_provider_key_save_refreshes_the_model_list_and_remove_takes_it_away(web
     assert digest(stored(tmp_path, env_name)) == digest(key)
     assert digest(environ.get(env_name)) == digest(key)
     assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
-    leaked = any(CANARY in text for text in (saved.text, client.get("/api/providers/status").text, caplog.text))
+    # The upload checker borrows the key of the conversation's provider: Anthropic only here.
+    thread_id = _new_conversation(client)
+    lease = _open_upload_window(client, thread_id)
+    if provider == "anthropic":
+        assert (lease.status_code, lease.content) == (204, b"")
+        assert [(body["provider"], digest(body["key"]), set(body)) for body in plug.bodies] == [
+            ("anthropic", digest(key), {"provider", "key"})
+        ]
+    else:
+        assert lease.status_code == 422
+        assert lease.json()["detail"].startswith("LEASE_PROVIDER_UNSUPPORTED: ")
+        assert plug.bodies == []
+    leaked = any(CANARY in text for text in (saved.text, client.get("/api/providers/status").text, lease.text, caplog.text))
     assert not leaked, "a response or log line on the success path contains the key"
 
     removed = client.delete(f"/api/providers/{provider}", headers=SAME_ORIGIN)
@@ -1035,6 +1095,8 @@ def test_provider_key_save_refreshes_the_model_list_and_remove_takes_it_away(web
     assert _model_ids(client) == []
     assert stored(tmp_path, env_name) is None
     assert env_name not in environ
+    # A removed key counts at the next window open: nothing is lent.
+    assert _open_upload_window(client, thread_id).json() == {"detail": LEASE_NO_KEY}
 
 
 def test_an_openrouter_key_makes_usable_only_the_models_on_the_endpoint_it_was_checked_for(web, tmp_path):
@@ -2364,7 +2426,9 @@ def test_a_send_whose_model_a_key_change_removes_before_the_graph_is_built_asks_
     built = _stub_graph_building(monkeypatch)
     client, _environ = web(discoverer=_region_discoverer)
     assert client.post("/api/providers/bedrock", json={"api_key": fake_key(2288, seed=1), "region": "us-east-1"}, headers=SAME_ORIGIN).status_code == 200
-    thread_id = client.post("/api/threads").json()["thread_id"]
+    created = client.post("/api/threads")
+    assert created.status_code == 200, created.text
+    thread_id = created.json()["thread_id"]
     runtime = client.app.state.report_agent_runtime
     real_ensure_graph = runtime._ensure_graph
 
@@ -2395,7 +2459,9 @@ def test_open_conversation_rebuilds_its_model_with_the_replaced_key(web, monkeyp
     first, second = fake_key(2288, seed=1), fake_key(2400, seed=2)
 
     assert client.post("/api/providers/bedrock", json={"api_key": first, "region": "us-east-1"}, headers=SAME_ORIGIN).status_code == 200
-    thread_id = client.post("/api/threads").json()["thread_id"]
+    created = client.post("/api/threads")
+    assert created.status_code == 200, created.text
+    thread_id = created.json()["thread_id"]
     runtime = client.app.state.report_agent_runtime
     thread = runtime._threads[("local-user", thread_id)]
     runtime._ensure_graph(LOCAL_REQUEST_IDENTITY, thread, "local-environment")

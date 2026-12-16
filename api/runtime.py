@@ -1522,6 +1522,20 @@ class ReportAgentApiRuntime:
         """Prove ownership without constructing a provider-bound graph."""
         self._require_owned_thread(identity, thread_id)
 
+    def thread_model_profile(
+        self,
+        identity: RequestIdentity,
+        thread_id: str,
+    ) -> ModelRuntimeProfile | None:
+        """The profile of the model this conversation runs on, or None while that model
+        is not usable (its key was removed). Raises KeyError for an unknown thread."""
+        thread = self._require_owned_thread(identity, thread_id)
+        with self._lock:
+            catalog = self._catalog
+            if thread.settings.model_name not in catalog.models:
+                return None
+            return catalog.registered_models.get(thread.settings.model_name)
+
     def _thread(
         self,
         identity: RequestIdentity | str,

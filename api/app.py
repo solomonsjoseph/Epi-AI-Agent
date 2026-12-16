@@ -8,6 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from api.activity_store import SqliteActivityStore
+from api.auth import RequestIdentity
 from api.conversation_history import (
     ConversationTitleGenerator,
     ConversationHistoryStore,
@@ -44,7 +45,18 @@ from utils.model_availability import (
     ModelAvailability,
     model_availability_from_configured_credentials,
 )
-from utils.model_runtime_profiles import ModelRuntimeProfile
+from utils.model_runtime_profiles import (
+    PROVIDER_ANTHROPIC,
+    PROVIDER_BEDROCK,
+    ModelRuntimeProfile,
+)
+from utils.upload_plug import (
+    LEASE_NO_KEY_MESSAGE,
+    LEASE_PROVIDER_UNSUPPORTED_MESSAGE,
+    LeaseKey,
+    UploadPlugError,
+    UploadPlugSettings,
+)
 from utils.runtime_defaults import (
     DEFAULT_MAX_AUTO_STEPS,
     DEFAULT_TEMPERATURE,
@@ -82,6 +94,41 @@ def _provider_key(
         env_name = profile.api_key_env or "the provider API key"
         raise ValueError(f"{env_name} is required.")
     return resolve_provider_api_key(profile, api_key=configured)
+
+
+def upload_plug_lease_key(
+    profile: ModelRuntimeProfile | None,
+    environ: Mapping[str, str],
+) -> LeaseKey:
+    """The key the upload checker borrows for one upload window (contract 6).
+
+    It is the key of the provider this conversation's model runs on, read from
+    ``environ`` the same way that model's own calls read it (``_provider_key``):
+    the Amazon Bedrock key and region, or the Anthropic key. Any other provider
+    is unsupported; a model with no usable key (``profile`` is None) or a
+    missing key or region is "no key". Never a process-environment fallback.
+    """
+    if profile is None:
+        raise UploadPlugError("LEASE_NO_KEY", LEASE_NO_KEY_MESSAGE)
+    if profile.provider == PROVIDER_BEDROCK:
+        from utils.bedrock import resolve_bedrock_settings
+
+        try:
+            settings = resolve_bedrock_settings(environ)
+        except ValueError:
+            raise UploadPlugError("LEASE_NO_KEY", LEASE_NO_KEY_MESSAGE) from None
+        return LeaseKey(provider="bedrock", key=settings.api_key, region=settings.region)
+    if profile.provider == PROVIDER_ANTHROPIC:
+        # _provider_key falls back to the process environment, or to a placeholder for a
+        # profile that needs no key; the lease takes only a key held in ``environ``.
+        if not str(environ.get(profile.api_key_env or "", "") or "").strip():
+            raise UploadPlugError("LEASE_NO_KEY", LEASE_NO_KEY_MESSAGE)
+        try:
+            key = _provider_key(profile, environ)
+        except ValueError:
+            raise UploadPlugError("LEASE_NO_KEY", LEASE_NO_KEY_MESSAGE) from None
+        return LeaseKey(provider="anthropic", key=key)
+    raise UploadPlugError("LEASE_PROVIDER_UNSUPPORTED", LEASE_PROVIDER_UNSUPPORTED_MESSAGE)
 
 
 def _db_rag_readiness(
@@ -178,6 +225,7 @@ def build_application(
     provider_verifier: CredentialVerifier | None = None,
     compatible_discoverer: CompatibleDiscoverer | None = None,
     key_store: KeyStoreChoice | None = None,
+    upload_plug: UploadPlugSettings | None = None,
 ) -> FastAPI:
     """Build one fully configured application from startup-time settings.
 
@@ -187,6 +235,9 @@ def build_application(
     ``key_store`` is the store run_fastapi picked at startup. Without it, an
     app that loads its own environment picks one the same way; a caller that
     passes ``environ`` gets the protected file.
+
+    ``upload_plug`` is for tests; without it the plug settings come from the
+    process environment.
     """
     if environ is None:
         shell_names = load_app_environment()
@@ -367,14 +418,23 @@ def build_application(
         compatible_discoverer=compatible_discoverer,
         key_store=key_store,
     )
+    def lease_key(identity: RequestIdentity, thread_id: str) -> LeaseKey:
+        # Read fresh on every window open: a saved, removed or moved key counts at once.
+        return upload_plug_lease_key(
+            report_runtime.thread_model_profile(identity, thread_id),
+            environ,
+        )
+
     application = create_app(
         runtime=report_runtime,
         provider_api_key="local-environment",
         static_dir=selected_static_dir,
+        upload_plug=upload_plug,
         provider_setup=provider_setup,
+        upload_plug_lease_key=lease_key,
     )
     application.state.report_agent_runtime = report_runtime
     return application
 
 
-__all__ = ["build_application"]
+__all__ = ["build_application", "upload_plug_lease_key"]

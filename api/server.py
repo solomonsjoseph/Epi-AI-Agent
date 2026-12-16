@@ -4,6 +4,7 @@ from collections.abc import Callable
 import ipaddress
 import json
 import inspect
+import logging
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
@@ -58,11 +59,22 @@ from utils.provider_setup import KEY_PROVIDERS, ProviderSetupError
 from utils.review_interrupts import InvalidInterruptDecisionError
 from utils.upload_plug import (
     CONTRACT_VERSION as UPLOAD_PLUG_CONTRACT,
+    LEASE_NO_KEY_MESSAGE,
+    LeaseKey,
     UploadPlugError,
     UploadPlugSettings,
     fetch_delivery,
+    is_thread_id,
+    lease_upload_key,
     quiet_http_logs,
+    release_upload_key,
 )
+
+_LOGGER = logging.getLogger(__name__)
+
+# Resolves the key the plug borrows for one upload window in this conversation. Raises
+# UploadPlugError with LEASE_PROVIDER_UNSUPPORTED or LEASE_NO_KEY, KeyError for an unknown thread.
+UploadPlugLeaseKey = Callable[[RequestIdentity, str], LeaseKey]
 
 
 class UploadPlugCaps(BaseModel):
@@ -117,6 +129,8 @@ _UNCONFIGURED_UPLOAD_REFUSAL = (
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 # Room for the longest accepted key (8192 characters) plus JSON framing.
 _PROVIDER_KEY_BODY_MAX_BYTES = 16 * 1024
+# A lease request holds one conversation id.
+_LEASE_BODY_MAX_BYTES = 1024
 _LOOPBACK_HOST_NAMES = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -331,6 +345,30 @@ async def _read_provider_request(request: Request, fields: str) -> dict[str, obj
 
     ``fields`` names the expected text fields for the error message only.
     """
+    return await _read_json_object(
+        request,
+        fields,
+        max_bytes=_PROVIDER_KEY_BODY_MAX_BYTES,
+        too_large={
+            "code": "REQUEST_TOO_LARGE",
+            "field": "api_key",
+            "message": "The request is too large to hold an API key.",
+        },
+    )
+
+
+async def _read_json_object(
+    request: Request,
+    fields: str,
+    *,
+    max_bytes: int,
+    too_large: dict[str, str | None],
+) -> dict[str, object]:
+    """Read a JSON object body of at most ``max_bytes`` by hand, echoing nothing back.
+
+    A JSON content type is required, so a cross-site page cannot send this
+    without a preflight, which the Origin check refuses.
+    """
     content_type = request.headers.get("content-type", "")
     if content_type.split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(
@@ -340,15 +378,8 @@ async def _read_provider_request(request: Request, fields: str) -> dict[str, obj
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > _PROVIDER_KEY_BODY_MAX_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail={
-                    "code": "REQUEST_TOO_LARGE",
-                    "field": "api_key",
-                    "message": "The request is too large to hold an API key.",
-                },
-            )
+        if len(body) > max_bytes:
+            raise HTTPException(status_code=413, detail=too_large)
     try:
         payload = json.loads(bytes(body))
     except (ValueError, RecursionError):
@@ -389,6 +420,7 @@ def create_app(
     cors_origin_regex: str | None = None,
     upload_plug: UploadPlugSettings | None = None,
     provider_setup: ProviderSetupController | None = None,
+    upload_plug_lease_key: UploadPlugLeaseKey | None = None,
 ) -> FastAPI:
     app = FastAPI(title="RePORT Agent API")
     attachment_limits = runtime.attachment_limits
@@ -611,6 +643,99 @@ def create_app(
                 max_data_files=limits.max_gate_data_files,
             ),
         )
+
+    # The key lease (contract 6). These routes handle a model key, so they take the key
+    # routes' guard: a loopback peer, a loopback Host and the app's own Origin.
+    def lease_browser_only(request: Request) -> None:
+        extra_origins = (
+            provider_setup.extra_page_origins if provider_setup is not None else frozenset()
+        )
+        _require_local_browser_request(request, extra_origins)
+
+    def lease_thread(identity: RequestIdentity, thread_id: object) -> str:
+        if not plug.enabled:
+            raise HTTPException(status_code=404, detail="No upload plug is configured")
+        if not is_thread_id(thread_id):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        try:
+            runtime.authorize_thread(identity, thread_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Conversation not found") from None
+        return thread_id
+
+    def resolve_lease_key(identity: RequestIdentity, thread_id: str) -> LeaseKey:
+        if upload_plug_lease_key is None:
+            raise UploadPlugError("LEASE_NO_KEY", LEASE_NO_KEY_MESSAGE)
+        return upload_plug_lease_key(identity, thread_id)
+
+    @api.post(
+        "/api/upload-plug/lease",
+        status_code=204,
+        dependencies=[Depends(lease_browser_only)],
+    )
+    async def lease_upload_plug_key(
+        request: Request,
+        identity: RequestIdentity = Depends(local_request_identity),
+    ) -> Response:
+        """Lend the plug the key of this conversation's provider for one upload window.
+
+        Answers 204 and nothing else on success: the key never reaches the browser.
+        """
+        if not plug.enabled:
+            raise HTTPException(status_code=404, detail="No upload plug is configured")
+        payload = await _read_json_object(
+            request,
+            "a thread_id text field",
+            max_bytes=_LEASE_BODY_MAX_BYTES,
+            too_large={
+                "code": "REQUEST_TOO_LARGE",
+                "field": "thread_id",
+                "message": "The request is too large to hold a conversation id.",
+            },
+        )
+        if set(payload) != {"thread_id"} or not isinstance(payload["thread_id"], str):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "REQUEST_INVALID",
+                    "field": None,
+                    "message": "Send a JSON object with a thread_id text field.",
+                },
+            )
+        thread_id = lease_thread(identity, payload["thread_id"])
+        try:
+            lease = await run_in_threadpool(resolve_lease_key, identity, thread_id)
+            await run_in_threadpool(lease_upload_key, plug, thread_id, lease)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Conversation not found") from None
+        except UploadPlugError as exc:
+            status_code = 502 if exc.code == "PLUG_UNREACHABLE" else 422
+            raise HTTPException(
+                status_code=status_code,
+                detail=f"{exc.code}: {exc.message}",
+            ) from None
+        return Response(status_code=204)
+
+    @api.delete(
+        "/api/upload-plug/lease/{thread_id}",
+        status_code=204,
+        dependencies=[Depends(lease_browser_only)],
+    )
+    def release_upload_plug_key(
+        thread_id: str,
+        identity: RequestIdentity = Depends(local_request_identity),
+    ) -> Response:
+        """Ask the plug to drop this conversation's lease: best effort, idempotent.
+
+        The plug drops the key itself at Accept, cancel, refusal or expiry; this is the
+        safety net for a window closed another way, so a plug error is logged, not raised.
+        """
+        lease_thread(identity, thread_id)
+        try:
+            release_upload_key(plug, thread_id)
+        except UploadPlugError as exc:
+            _LOGGER.info("The upload checker did not confirm a key lease release (%s).", exc.code)
+        return Response(status_code=204)
 
     @api.post(
         "/api/threads/{thread_id}/plug-attachments",

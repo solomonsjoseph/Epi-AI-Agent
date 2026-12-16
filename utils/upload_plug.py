@@ -10,8 +10,15 @@ same shape the plain upload route stages, with the plug's per-column record.
 
 The app does not look inside the prepared files beyond checking the archive,
 their size, hash and type; what the plug does to them is the plug's business.
-The record (contract 5) is validated strictly, because a summary of it is shown
-to the model. Nothing pulled from the plug is written to disk or logged here.
+The record is validated strictly, because a summary of it is shown to the
+model. Nothing pulled from the plug is written to disk or logged here.
+
+Since contract 6 the plug reads no model key of its own. When the upload window
+opens, this app lends the plug the key of the provider the conversation's model
+runs on (a "key lease", Anthropic or Amazon Bedrock only), server to server; the
+plug holds it in memory and drops it at Accept, cancel, refusal or expiry, and
+this app also releases it when the window closes. The key is never logged,
+never in a message or exception, and never kept here beyond the one request.
 """
 
 from __future__ import annotations
@@ -24,15 +31,16 @@ import os
 import re
 import zipfile
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import quote, urlsplit
 
 import httpx
 
 from utils.attachment_artifacts import GATE_CONTEXT_FILES
 
-# Contract 5: the checker page picks the ZIP itself; the browser sends it the caps only.
-CONTRACT_VERSION = "5"
+# Contract 6: contract 5 (the checker page picks the ZIP itself; the browser sends it the caps
+# only) plus the required key lease for each upload window.
+CONTRACT_VERSION = "6"
 
 PLUG_URL_ENV = "REPORT_AGENT_UPLOAD_PLUG_URL"
 PLUG_SECRET_ENV = "REPORT_AGENT_UPLOAD_PLUG_SECRET"
@@ -135,6 +143,19 @@ _REASON_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _DELIVERED_EXTENSION = {"xls": "xlsx"}
 _READ_CHUNK_BYTES = 1024 * 1024
 
+# The key lease (contract 6): the providers the checker can use and the fixed texts for a
+# conversation whose model runs on another provider, or on no usable key.
+LEASE_PROVIDERS = ("anthropic", "bedrock")
+LEASE_PROVIDER_UNSUPPORTED_MESSAGE = (
+    "The PHI checker can use only an Anthropic or Amazon Bedrock key. "
+    "Add one in User > Add API key."
+)
+LEASE_NO_KEY_MESSAGE = "Add an Anthropic or Amazon Bedrock key in User > Add API key first."
+# A conversation id as the app makes them (uuid4 hex); nothing else is put in a lease URL.
+_THREAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# Lease calls are small: they wait at most this long, or the configured timeout if shorter.
+_LEASE_TIMEOUT_SECONDS = 10.0
+
 
 class UploadPlugError(Exception):
     """A plug failure. ``code`` is a fixed enum; the message holds no file data."""
@@ -233,6 +254,112 @@ def validate_handle(handle: str) -> str:
     if not isinstance(handle, str) or not _HANDLE_RE.fullmatch(handle):
         raise UploadPlugError("PLUG_REJECTED", "the upload plug returned an invalid handle")
     return handle
+
+
+def is_thread_id(value: object) -> TypeGuard[str]:
+    """True for a conversation id as the app makes them (32 lowercase hex characters)."""
+    return isinstance(value, str) and bool(_THREAD_ID_RE.fullmatch(value))
+
+
+@dataclass(frozen=True)
+class LeaseKey:
+    """The model key lent to the plug for one upload window.
+
+    The key is left out of ``repr`` (and so of ``str``), so a log line or an error that
+    shows this object never shows the key. Build one per window open; never keep it.
+    """
+
+    provider: str
+    key: str = field(repr=False)
+    region: str = ""
+
+    def __post_init__(self) -> None:
+        # Messages name no value: a key passed in the wrong field must not be echoed.
+        if self.provider not in LEASE_PROVIDERS:
+            raise ValueError("a key lease is only for an Anthropic or Amazon Bedrock key")
+        if not isinstance(self.key, str) or not self.key:
+            raise ValueError("a key lease needs a key")
+        if (self.provider == "bedrock") != bool(self.region):
+            raise ValueError("a region goes with an Amazon Bedrock key, and only with one")
+
+    def body(self) -> dict[str, str]:
+        """The PUT body: the region only for Amazon Bedrock."""
+        body = {"provider": self.provider, "key": self.key}
+        if self.provider == "bedrock":
+            body["region"] = self.region
+        return body
+
+
+def lease_upload_key(settings: UploadPlugSettings, thread_id: str, lease: LeaseKey) -> None:
+    """Lend ``lease`` to the plug for this conversation's upload window (``PUT``, 204)."""
+    _lease_request(
+        settings,
+        "PUT",
+        thread_id,
+        content=json.dumps(lease.body()).encode("utf-8"),
+    )
+
+
+def release_upload_key(settings: UploadPlugSettings, thread_id: str) -> None:
+    """Ask the plug to drop this conversation's lease (``DELETE``, 204, idempotent)."""
+    _lease_request(settings, "DELETE", thread_id, content=None)
+
+
+def _lease_request(
+    settings: UploadPlugSettings,
+    method: str,
+    thread_id: str,
+    *,
+    content: bytes | None,
+) -> None:
+    if not settings.enabled:
+        raise UploadPlugError("PLUG_UNREACHABLE", "no upload plug is configured")
+    if not is_thread_id(thread_id):
+        raise UploadPlugError("PLUG_REJECTED", "the conversation id is not one this app made")
+    headers = {
+        "Authorization": f"Bearer {settings.secret}",
+        "X-Gate-Contract": CONTRACT_VERSION,
+        "Accept-Encoding": "identity",
+    }
+    if content is not None:
+        headers["Content-Type"] = "application/json"
+    status: int | None = None
+    try:
+        with httpx.Client(
+            timeout=min(settings.timeout_seconds, _LEASE_TIMEOUT_SECONDS),
+            follow_redirects=False,
+            transport=settings.transport,
+            trust_env=False,
+        ) as client:
+            # Streamed and never read: the plug's answer is its status alone, and a body
+            # (which could echo the key) is never taken in.
+            with client.stream(
+                method,
+                f"{settings.url.rstrip('/')}/v1/threads/{thread_id}/lease",
+                headers=headers,
+                content=content,
+            ) as response:
+                status = response.status_code
+    except httpx.HTTPError:
+        # Raised below, outside this block: an httpx error holds the request, and the
+        # request body holds the key, so it must not even be the new error's context.
+        status = None
+    if status is None:
+        raise UploadPlugError("PLUG_UNREACHABLE", "the upload plug could not be reached")
+    _check_lease_status(status)
+
+
+def _check_lease_status(status: int) -> None:
+    """204 is the only success. Any text the plug sent is never read or passed on."""
+    if status == 204:
+        return
+    if status == 409:
+        raise UploadPlugError("CONTRACT_MISMATCH", "the upload plug uses a different contract version")
+    if status in {401, 403}:
+        raise UploadPlugError("PLUG_REJECTED", "the upload plug refused this app's credentials")
+    if status >= 500:
+        raise UploadPlugError("PLUG_UNREACHABLE", "the upload plug could not be reached")
+    raise UploadPlugError("PLUG_REJECTED", "the upload plug refused the key lease")
 
 
 def _safe_member_name(name: object) -> str:
