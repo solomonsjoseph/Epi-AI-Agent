@@ -143,12 +143,18 @@ Configure the providers you want in `.env`:
   `secretstorage`, `jeepney`, `win32ctypes`, `dotenv`, every top-level package
   and module of this repository, the modules beside the analysis worker script
   and `__main__`, and the indirect importers `importlib`, `builtins`,
-  `pkgutil`, `runpy` and `__import__`; it also refuses any `.open(...)` call
-  (such as `io.open` or `gzip.open`). The analysis process starts with
-  `python -P`, so the worker's folder is not on its import path, and gets the
-  "null" keyring backend. This is a policy check, not an
-  operating-system boundary: Guarded Local mode has none, and bypasses exist
-  (for example through `sys.modules` or objects the allowed libraries expose).
+  `pkgutil`, `runpy` and `__import__`. It also refuses a bare `open(...)` call
+  and any attribute call named `open`, such as `io.open(...)`,
+  `codecs.open(...)`, `gzip.open(...)` or `Image.open(...)`. It does not catch
+  every way to read a file: an imported name (`from io import open as o`),
+  `io.FileIO`, `fileinput`, `linecache` and `zipfile.ZipFile(path)` all pass
+  the check. The analysis process starts with `python -P`, so the worker's
+  folder is not on its import path, and gets the "null" keyring backend. This
+  is a policy check, not an operating-system sandbox: Guarded Local mode has
+  none. Generated code can still read files your account can read, including
+  the project folder and a key store kept in `.env`
+  (`REPORT_AGENT_KEY_STORE=file`), and other bypasses exist (for example
+  through `sys.modules` or objects the allowed libraries expose).
 - **Limits:** the upload plug reads keys from `.env` and cannot see keychain
   keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
   once for keychain access to each saved key. If the keychain gets in the way

@@ -138,8 +138,11 @@ DISALLOWED_NAME_CALL_RULES = {
 }
 
 DISALLOWED_METHOD_RULES = {
-    # io.open, codecs.open, gzip.open, tarfile.open and the like: the name
-    # call rule only catches a bare open(...).
+    # Any attribute call named open, such as io.open(...), codecs.open(...),
+    # gzip.open(...) or Image.open(...); the name call rule only catches a
+    # bare open(...). This does not stop file reads: an imported name
+    # (from io import open as o), io.FileIO, fileinput, linecache and
+    # zipfile.ZipFile(path) all pass. It is a policy check, not a sandbox.
     "open": "PY_FILESYSTEM_ACCESS",
     "read_bytes": "PY_FILESYSTEM_ACCESS",
     "read_text": "PY_FILESYSTEM_ACCESS",
