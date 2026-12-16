@@ -383,7 +383,7 @@ describe("provider key screen", () => {
 
   it.each([
     ["error", json(400, { detail: { code: "PROVIDER_AUTHENTICATION_FAILED", field: "api_key", message: "Amazon Bedrock rejected the key." } }), "alert", "Error: Amazon Bedrock rejected the key."],
-    ["success", json(200, READY), "status", "The Amazon Bedrock key was checked and saved."],
+    ["success", json(200, READY), "status", "Amazon Bedrock key saved."],
   ])("still reports the %s of a save that finishes after Esc closed the dialog", async (_label, answer, role, text) => {
     const pending = deferred();
     const { apiClient } = fakeServer({

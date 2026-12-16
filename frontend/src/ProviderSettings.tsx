@@ -15,11 +15,13 @@ export type ProviderApi = Pick<
   | "setCompatibleEndpoint"
 >;
 
-// Wraps each change so a result that arrives after the dialog closed is still
-// reported (see ProviderGate). The setup page passes the work through.
+// Wraps each change so its outcome is reported outside the dialog, which
+// closes on success (see ProviderGate). success builds the confirmation from
+// the status the server returned; it never holds key text. Without a report
+// the work is passed through.
 export type ReportChange = (
   work: Promise<ProviderStatus>,
-  success: string,
+  success: (updated: ProviderStatus) => string,
 ) => Promise<ProviderStatus>;
 
 interface Props {
@@ -45,6 +47,17 @@ const SAVED_IN: Record<StoreLocation, string> = {
   keychain: "Saved in your computer's keychain",
   file: "Saved in a protected file",
 };
+
+const SAVED_TO: Record<StoreLocation, string> = {
+  keychain: " in your computer's keychain",
+  file: " in a protected file",
+};
+
+// The confirmation after a save, naming where the server says the key is.
+export function savedText(provider: FormProvider, updated: ProviderStatus): string {
+  const storedIn = rowStatus(updated, provider).stored_in;
+  return `${PROVIDER_LABELS[provider]} key saved${storedIn ? SAVED_TO[storedIn] : ""}.`;
+}
 
 export function sourceText(
   source: KeySource,
@@ -105,7 +118,7 @@ function KeyRow({
     try {
       const work =
         provider === "bedrock" ? api.removeBedrockKey() : api.removeProviderKey(provider);
-      const updated = await report(work, `The saved ${label} key was removed.`);
+      const updated = await report(work, () => `${label} key removed.`);
       setIsConfirmingRemove(false);
       onChanged(updated);
     } catch (removeError) {
@@ -124,7 +137,7 @@ function KeyRow({
     try {
       const updated = await report(
         api.moveKeyToKeychain(provider),
-        `The ${label} key was moved to your computer's keychain.`,
+        () => `${label} key moved to your computer's keychain.`,
       );
       onChanged(updated);
     } catch (moveError) {
@@ -146,7 +159,7 @@ function KeyRow({
       provider === "bedrock"
         ? api.saveBedrockKey(apiKey, region)
         : api.saveProviderKey(provider, apiKey);
-    return report(work, `The ${label} key was checked and saved. The model list is updated.`);
+    return report(work, (updated) => savedText(provider, updated));
   }
 
   return (
@@ -271,9 +284,10 @@ function CompatibleRow({
     try {
       const updated = await report(
         api.setCompatibleEndpoint(endpointId, enable),
-        enable
-          ? "The compatible endpoint was checked and enabled. The model list is updated."
-          : "The compatible endpoint was disabled.",
+        () =>
+          enable
+            ? "The compatible endpoint was checked and enabled. The model list is updated."
+            : "The compatible endpoint was disabled.",
       );
       onChanged(updated);
     } catch (toggleError) {

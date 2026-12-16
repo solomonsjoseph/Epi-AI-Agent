@@ -22,6 +22,10 @@ interface Props {
 
 const RESTART_LINE = "Restart the app to use the key menu.";
 
+// How long a confirmation stays before it hides itself. Error notices stay
+// until dismissed.
+export const CONFIRMATION_MS = 6000;
+
 // A server older than this page sends no providers or compatible lists;
 // rendering the key menu from that status would throw.
 export function hasKeyMenuStatus(status: ProviderStatus): boolean {
@@ -102,6 +106,14 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
   useEffect(loadStatus, [loadStatus]);
 
   useEffect(() => {
+    if (notice?.kind !== "status") {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => setNotice(null), CONFIRMATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  useEffect(() => {
     const dialog = dialogRef.current;
     if (isDialogOpen && dialog && !dialog.open) {
       dialog.showModal();
@@ -118,14 +130,16 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
     setProviderVersion((version) => version + 1);
   }
 
-  // If the dialog was closed (Esc) while a request ran, its form is gone, so
-  // report the outcome here instead of losing it.
-  async function reportIfClosed(work: Promise<ProviderStatus>, success: string) {
+  // A success closes the dialog (see changed), so its confirmation is shown
+  // here, outside it. An error shows in its row; only when the dialog was
+  // closed (Esc) while the request ran is it reported here instead.
+  async function report(
+    work: Promise<ProviderStatus>,
+    success: (updated: ProviderStatus) => string,
+  ) {
     try {
       const updated = await work;
-      if (!isDialogOpenRef.current) {
-        setNotice({ kind: "status", text: success });
-      }
+      setNotice({ kind: "status", text: success(updated) });
       return updated;
     } catch (error) {
       if (!isDialogOpenRef.current) {
@@ -188,14 +202,17 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
   return (
     <>
       {renderApp(sidebarFooter, providerVersion, providerNotice)}
-      {notice ? (
-        <div className="provider-key-notice">
-          <p role={notice.kind}>{notice.text}</p>
-          <button onClick={() => setNotice(null)} type="button">
-            Dismiss
-          </button>
-        </div>
-      ) : null}
+      {/* Always mounted, so screen readers announce a notice placed in it. */}
+      <div aria-live="polite" className="provider-key-notice-region">
+        {notice ? (
+          <div className="provider-key-notice">
+            <p role={notice.kind}>{notice.text}</p>
+            <button onClick={() => setNotice(null)} type="button">
+              Dismiss
+            </button>
+          </div>
+        ) : null}
+      </div>
       <dialog
         aria-labelledby={titleId}
         className="provider-key-dialog"
@@ -209,7 +226,7 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
           <KeyMenu
             api={apiClient}
             onChanged={changed}
-            report={reportIfClosed}
+            report={report}
             status={status}
           />
         ) : null}
