@@ -888,12 +888,36 @@ def test_passed_files_download_refuses_a_path_for_a_thread(tmp_path, thread: str
     assert (response.status_code, response.json()["detail"]) == (404, detail)
 
 
+@pytest.mark.parametrize(
+    "name, plain",
+    [
+        ("Riverbend Heart (v2)_DATA.csv", True),
+        ("x" * 251 + ".csv", True),  # 255 characters
+        ("x" * 252 + ".csv", False),  # 256
+        ("C:x.csv", False),  # a drive or a stream name
+        ("x:y.csv", False),
+        ("\u202ecsv.exe", False),  # right-to-left override (Cf)
+        ("\u200fx.csv", False),  # right-to-left mark (Cf)
+        ("x\u200b.csv", False),  # zero-width space (Cf)
+        ("x\u0085.csv", False),  # next line, a C1 control (Cc)
+        ("x\x9b.csv", False),  # control sequence introducer, C1 (Cc)
+        ("x\x7f.csv", False),
+        ("x\t.csv", False),
+        ("\u00e9tude.csv", True),  # an accented letter is a plain name
+    ],
+)
+def test_passed_file_names_are_plain_file_names(name: str, plain: bool) -> None:
+    from api.runtime import _plain_file_name
+
+    assert _plain_file_name(name) is plain
+
+
 def test_passed_files_download_refuses_a_stored_name_that_is_a_path_or_a_clash(tmp_path) -> None:
     runtime, client, ids = _pulled(tmp_path)
     store, scope = runtime.attachment_store, runtime._attachment_scope(THREAD_ID, THREAD_ID)
     path = store._manifest_path(scope, ids[0])
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    for hostile in ("../evil.csv", "a/b.csv", "a\\b.csv", "..", ""):
+    for hostile in ("../evil.csv", "a/b.csv", "a\\b.csv", "..", "", "C:evil.csv", "\u202evsc.exe", "x" * 252 + ".csv"):
         path.write_text(json.dumps({**manifest, "filename": hostile}), encoding="utf-8")
         response = _passed(client, ids)
         assert response.status_code == 409, (hostile, response.text)

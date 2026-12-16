@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
 from typing import Any
@@ -325,14 +326,19 @@ def _checkpoint_contains_user_turn(
     )
 
 
+_PLAIN_NAME_MAX = 255
+
+
 def _plain_file_name(name: object) -> bool:
-    """A name that can be a ZIP member as it is: no folder, no parent step, no control character."""
+    """A name that can be a ZIP member as it is: at most 255 characters, no folder, no parent
+    step, no drive or stream colon, and no control or format character (Unicode Cc, Cf: C0 and
+    C1 controls, direction marks and overrides, zero-width characters)."""
     return (
         isinstance(name, str)
-        and name not in {"", ".", ".."}
-        and "/" not in name
-        and "\\" not in name
-        and all(ord(character) >= 32 and character != "\x7f" for character in name)
+        and 0 < len(name) <= _PLAIN_NAME_MAX
+        and name not in {".", ".."}
+        and not any(character in name for character in "/\\:")
+        and all(unicodedata.category(character) not in {"Cc", "Cf"} for character in name)
     )
 
 
