@@ -33,6 +33,8 @@ interface Props {
   loadConversationHistory?: boolean;
   // Bottom of the sidebar: the user menu that opens the API key dialog.
   sidebarFooter?: ReactNode;
+  // Shown above the conversation, such as "No API key yet" with a button.
+  providerNotice?: ReactNode;
   // Goes up when the provider key changes; the model list is then reloaded.
   providerVersion?: number;
 }
@@ -157,6 +159,7 @@ export default function App({
   apiClient,
   loadConversationHistory = true,
   sidebarFooter,
+  providerNotice,
   providerVersion = 0,
 }: Props) {
   const createThreadPromiseRef = useRef<Promise<string> | null>(null);
@@ -657,6 +660,7 @@ export default function App({
     if (
       (!text && !attachmentIds.length) ||
       !runtimeOptions ||
+      !runtimeOptions.models.length ||
       isSubmitting ||
       isResuming ||
       isUploadingAttachments ||
@@ -758,7 +762,7 @@ export default function App({
   }
 
   async function selectAttachments(files: File[]) {
-    if (!runtimeOptions || !files.length || isBusy) {
+    if (!runtimeOptions || !runtimeOptions.models.length || !files.length || isBusy) {
       return;
     }
     setIsUploadingAttachments(true);
@@ -1006,9 +1010,13 @@ export default function App({
   const isBusy = isConversationTransitionBusy || isRunInFlight;
   const isComposerDisabled =
     !runtimeOptions || isBusy || isAwaitingHumanReview;
+  // No provider key yet: the draft can be typed, but nothing that needs a
+  // model (send, attach, which creates a conversation) can start.
+  const hasNoModel = Boolean(runtimeOptions && runtimeOptions.models.length === 0);
   const requiresModelReplacement = Boolean(state?.model_replacement_required);
   const isSendDisabled =
     isComposerDisabled ||
+    hasNoModel ||
     (requiresModelReplacement && !replacementModelName) ||
     (!message.trim() && stagedAttachments.length === 0) ||
     attachmentErrors.length > 0;
@@ -1069,7 +1077,9 @@ export default function App({
       ? "Complete the review above before sending a new message."
     : isBusy
       ? "Wait for the current action to finish before sending another message."
-      : "";
+      : hasNoModel
+        ? "Sending is off until an API key is added."
+        : "";
   const conversationMessages = pendingDatasetReviewId
     ? (state?.conversation ?? []).filter(
         (conversationMessage) =>
@@ -1191,6 +1201,7 @@ export default function App({
       }
       conversation={
         <>
+          {providerNotice}
           {isLoadingConversation ? (
             <section className="conversation-loading" role="status">
               Loading selected conversation…
@@ -1390,7 +1401,7 @@ export default function App({
                     <select
                       aria-label="Model"
                       className="composer-model-picker"
-                      disabled={settingsLocked || !runtimeOptions}
+                      disabled={settingsLocked || !runtimeOptions || hasNoModel}
                       onChange={(event) =>
                         setSelectedRuntimeSettings((current) => ({
                           ...current,
@@ -1425,7 +1436,7 @@ export default function App({
                   )}
                 </>
               }
-              disabled={isComposerDisabled}
+              disabled={isComposerDisabled || hasNoModel}
               errors={attachmentErrors}
               isUploading={isUploadingAttachments}
               onDismissError={dismissAttachmentError}

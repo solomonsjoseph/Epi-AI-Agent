@@ -2295,6 +2295,24 @@ select {
   gap: 10px;
 }
 
+.provider-missing-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  border: 1px solid #0969da;
+  border-radius: 8px;
+  background: #ddf4ff;
+  color: #0a3069;
+  padding: 12px 16px;
+}
+
+.provider-missing-banner p {
+  margin: 0;
+  font-weight: 600;
+}
+
 .provider-settings {
   display: grid;
   gap: 14px;

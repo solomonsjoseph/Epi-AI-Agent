@@ -13,9 +13,10 @@ if (root) {
     <StrictMode>
       <ProviderGate
         apiClient={apiClient}
-        renderApp={(sidebarFooter, providerVersion) => (
+        renderApp={(sidebarFooter, providerVersion, providerNotice) => (
           <App
             apiClient={apiClient}
+            providerNotice={providerNotice}
             providerVersion={providerVersion}
             sidebarFooter={sidebarFooter}
           />

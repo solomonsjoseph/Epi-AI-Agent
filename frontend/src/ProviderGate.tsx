@@ -8,10 +8,16 @@ import type { ProviderStatus } from "./types";
 
 interface Props {
   apiClient: ProviderApi;
-  // Renders the app once and keeps it mounted. sidebarFooter is the user menu
-  // that opens the API key dialog; providerVersion goes up after each change
-  // so the app reloads its model list without losing a draft or a conversation.
-  renderApp: (sidebarFooter: ReactNode, providerVersion: number) => ReactNode;
+  // Renders the app once and keeps it mounted, with or without a provider.
+  // sidebarFooter is the user menu that opens the API key dialog;
+  // providerVersion goes up after each change so the app reloads its model
+  // list without losing a draft or a conversation; providerNotice says, while
+  // no model is ready, how to add a key.
+  renderApp: (
+    sidebarFooter: ReactNode,
+    providerVersion: number,
+    providerNotice: ReactNode,
+  ) => ReactNode;
 }
 
 const RESTART_LINE = "Restart the app to use the key menu.";
@@ -67,33 +73,6 @@ function KeyMenu(props: Parameters<typeof ProviderSettings>[0]) {
   );
 }
 
-function SetupPage({
-  apiClient,
-  status,
-  onChanged,
-}: {
-  apiClient: ProviderApi;
-  status: ProviderStatus;
-  onChanged: (status: ProviderStatus) => void;
-}) {
-  return (
-    <main className="provider-setup-page">
-      <section className="provider-setup-card" aria-labelledby="provider-setup-title">
-        <h1 id="provider-setup-title">Connect an AI provider</h1>
-        {status.web_setup_available ? (
-          <p>
-            No AI model is ready yet. Add an API key for one provider below. The app checks each
-            key before saving it.
-          </p>
-        ) : (
-          <p>No AI model is ready yet.</p>
-        )}
-        <KeyMenu api={apiClient} onChanged={onChanged} status={status} />
-      </section>
-    </main>
-  );
-}
-
 export default function ProviderGate({ apiClient, renderApp }: Props) {
   const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -102,6 +81,8 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
   const [notice, setNotice] = useState<{ kind: "status" | "alert"; text: string } | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  // The control that opened the dialog gets focus back when it closes.
+  const openerRef = useRef<HTMLElement | null>(null);
   const isDialogOpenRef = useRef(false);
   isDialogOpenRef.current = isDialogOpen;
   const titleId = useId();
@@ -154,9 +135,17 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
     }
   }
 
+  function openDialog(opener: HTMLElement | null) {
+    openerRef.current = opener;
+    setNotice(null);
+    setIsDialogOpen(true);
+  }
+
   function dialogClosed() {
     setIsDialogOpen(false);
-    triggerRef.current?.focus();
+    // The banner button is gone once a key works: fall back to the User button.
+    const opener = openerRef.current;
+    (opener?.isConnected ? opener : triggerRef.current)?.focus();
   }
 
   if (loadError) {
@@ -179,23 +168,26 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
       </main>
     );
   }
-  if (status.setup_required) {
-    return <SetupPage apiClient={apiClient} onChanged={changed} status={status} />;
-  }
-
   const sidebarFooter = (
-    <SidebarUserMenu
-      buttonRef={triggerRef}
-      onAddApiKey={() => {
-        setNotice(null);
-        setIsDialogOpen(true);
-      }}
-    />
+    <SidebarUserMenu buttonRef={triggerRef} onAddApiKey={() => openDialog(triggerRef.current)} />
   );
+  // No model is ready: the chat opens anyway and says how to add a key.
+  const providerNotice = status.setup_required ? (
+    <section aria-label="No API key" className="provider-missing-banner">
+      <p>No API key yet. Open User &gt; Add API key to start.</p>
+      <button
+        className="provider-row-toggle"
+        onClick={(event) => openDialog(event.currentTarget)}
+        type="button"
+      >
+        Add API key
+      </button>
+    </section>
+  ) : null;
 
   return (
     <>
-      {renderApp(sidebarFooter, providerVersion)}
+      {renderApp(sidebarFooter, providerVersion, providerNotice)}
       {notice ? (
         <div className="provider-key-notice">
           <p role={notice.kind}>{notice.text}</p>

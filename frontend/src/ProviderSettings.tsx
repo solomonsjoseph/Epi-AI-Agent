@@ -147,7 +147,7 @@ function KeyRow({
         <div className="provider-key-confirm" role="group" aria-labelledby={`${id}-confirm`}>
           <p id={`${id}-confirm`}>
             Remove the saved key? {label} models stop working until you save a new key. If no
-            other provider works, the app goes back to the setup page and an unsent draft is lost.
+            other provider works, sending stays off until you add a key; your draft is kept.
           </p>
           <button
             autoFocus
