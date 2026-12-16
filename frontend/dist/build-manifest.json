@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-12-16T17:40:58.948383+00:00",
+  "built_at": "2026-12-16T18:11:58.862737+00:00",
   "source_sha256": {
     "frontend/index.html": "89f2b276eb183f4ebfe35982a0cac2d863da771436560c61d977e282ee15b07a",
     "frontend/package-lock.json": "a14f127c2e852575ffd49c7e3c4c5e342da58af5f92b45622f0963064b0ad1d5",
@@ -21,9 +21,9 @@
     "frontend/src/EmbeddingFallbackNotice.tsx": "b9500df5ed07480b383868fd98c17b595bd92dcf35174c79c5021d7040eed067",
     "frontend/src/MessageAttachment.tsx": "27cd251b6798e85d34d47bfbd88f7b85c427efc546d397c8bcc84de0e9774c9a",
     "frontend/src/ModelOutputLimit.tsx": "11772c85d484d46bdb6cf7e80ae2360a7578bce36dfaccb05ced574e8b76dfa7",
-    "frontend/src/ProviderGate.tsx": "99958b81d249eb3b849ab595d3d359e69e94a8234037c8f7059d595e2e0dda8a",
-    "frontend/src/ProviderKeyForm.tsx": "e6530a3fe3dabd6d8f75d95717f6b1d4c678a104a39c0879975000741ee77219",
-    "frontend/src/ProviderSettings.tsx": "bc88faa807396a4f562bd73120120a3c8b2dd6045d0ebd19cddb63a6df42695c",
+    "frontend/src/ProviderGate.tsx": "ff8ece76a85bac5323e823d920d04272f01d4b09b70b59f3f9c537f1713665d8",
+    "frontend/src/ProviderKeyForm.tsx": "34f50e676b6e0e1811716acd43076bdffcd1809b28624f92fd903513fdd39734",
+    "frontend/src/ProviderSettings.tsx": "e8bd658efe84e5c92aad3cec6b773d9810cfdc9b19c69e2482d6f7d23b8a4c5c",
     "frontend/src/SidebarUserMenu.tsx": "80304123cd5060c596cd8a986c636e66f9c9ee46753e0a41a271f95732c43e04",
     "frontend/src/UploadPlugModal.tsx": "c11b4b85480952889b4027935a785ddadcfb920de6fb9f57bfd54660d5a50e5e",
     "frontend/src/apiClient.ts": "96d77da24b08d66de71f2c6be00943b1109251cd185f696ef8f24b1bfd30b487",
@@ -32,7 +32,7 @@
     "frontend/src/main.tsx": "cff886bbf56edda689c68cfd1dcc6fda2aab5e454838bf8ca3e9de19e2d1c57b",
     "frontend/src/messageRendering.ts": "6bbd0207f2a014e04998457768e3afb8edb075f66fe62a9100a1bc753ce4be5f",
     "frontend/src/reviewSelection.ts": "021c79c78e1ac4627a7563c848c59d36521cf227a4f7ee99ff3545ceac4a5d2f",
-    "frontend/src/styles.css": "7e9ddb2e5b5dffe2c173e7b28b9d3e27de895d6120962d5d080bab64680a8cf8",
+    "frontend/src/styles.css": "3a304feb8d6d88df4e10ac71348e85fe58156c6673eeb888ff762a28cc216dcf",
     "frontend/src/types.ts": "a7b4b7888dee8f08fed12a4c70042f2d589825821353ea6fa721cfd6d68e0fca",
     "frontend/src/vite-env.d.ts": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5",
     "frontend/tsconfig.json": "a043926a1c02562384a05d174123966c72d6b145b8a89201e673d31a1f024de4",
