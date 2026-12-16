@@ -149,7 +149,9 @@ With no URL and the setting off, the app behaves as before and shows a
   the shared secret: a plug that does not check would still get its files
   marked. Plain uploads and files the app derives later are never marked.
 - While such chips are staged, "Download passed files" beside them saves those
-  files as one `passed_files.zip`: the files this app holds and will send, under
+  files as one `passed_files.zip` (and each chip has its own small download icon, beside the x that removes it, which
+  saves that one file under its staged name: `GET /api/threads/{id}/plug-attachments/{attachment_id}/download`, with
+  the same rules): the files this app holds and will send, under
   their staged names, built in memory on the click
   (`POST /api/threads/{id}/plug-attachments/archive`, the chips' ids in the
   body). Only this conversation's staged files from the checker can be in it;
