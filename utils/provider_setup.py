@@ -622,7 +622,15 @@ def move_key_to_keychain(
             "KEYCHAIN_UNAVAILABLE",
             "No keychain is available on this computer, so the key stays in the protected file.",
         )
-    in_file = store.file_held_names(environ, names)
+    try:
+        in_file = store.file_held_names(environ, names)
+    except (OSError, ValueError) as error:
+        _LOGGER.warning("Checking where the %s key is saved failed (%s)", label, type(error).__name__)
+        raise ProviderSetupError(
+            "MOVE_FAILED",
+            f"The {label} key could not be moved to the keychain because the keychain could not be read. "
+            "The key is unchanged and still in use.",
+        ) from None
     if not in_file:
         raise ProviderSetupError(
             "KEY_NOT_IN_FILE",

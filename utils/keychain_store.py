@@ -11,14 +11,16 @@ the web key screen).
 Only secrets (names ending in _API_KEY, and AWS_BEARER_TOKEN_BEDROCK) go to the
 keychain. Settings that are not secrets, such as the Bedrock region and the
 enabled endpoint, stay in the file. A key is never kept in both places: once a
-keychain write reads back the same, the file's line for that name goes; and a
-save or removal in file mode deletes the keychain item of that name.
+keychain write reads back the same, the file's line for that name goes; and,
+when the keychain fell back to the file but an approved backend exists, a
+save or removal deletes the keychain item of that name.
 
 When that delete cannot be done, the name (never the value) is written to the
 file as a tombstone in REPORT_AGENT_KEYCHAIN_TOMBSTONES. A tombstoned keychain
-item is never loaded or used; the next keychain-mode startup deletes it. At
-startup a file value that differs from the keychain's is newer (saved in file
-mode, or typed by hand), so it wins and the keychain item goes.
+item is never loaded or used; the next keychain-mode startup deletes it.
+Without a tombstone the keychain wins at startup; a different file value is
+left untouched and logged by name only. REPORT_AGENT_KEY_STORE=file never
+touches the keychain at all.
 
 keyring has no way to list items, so the startup load asks for a fixed set of
 names: the built-in providers' key names, the key names registered models
@@ -157,8 +159,11 @@ class FileKeyStore(DotenvKeyStore):
     """The protected file, which also forgets any keychain copy of a key it saves or removes.
 
     ``keychain`` is the approved backend found at startup even though it did
-    not pass the probe (or the user chose the file), or None when there is
-    none. A keychain item that cannot be confirmed gone is tombstoned.
+    not pass the probe, or None when there is none (and always None with
+    REPORT_AGENT_KEY_STORE=file, which never touches the keychain). With no
+    keychain nothing is deleted or tombstoned: there is no keychain copy this
+    app could reach. A keychain item that cannot be confirmed gone is
+    tombstoned.
     """
 
     def __init__(self, project_root: str | Path, *, keychain: KeychainAccess | None) -> None:
@@ -176,11 +181,10 @@ class FileKeyStore(DotenvKeyStore):
     def _forget_keychain_copies(self, names: Iterable[str]) -> None:
         stale: set[str] = set()
         gone: set[str] = set()
+        if self._keychain is None:
+            return
         for name in names:
             if not is_secret_name(name):
-                continue
-            if self._keychain is None:
-                stale.add(name)
                 continue
             try:
                 self._keychain.delete(name)
@@ -274,13 +278,31 @@ class KeychainKeyStore(KeyStore):
             raise
 
     def remove(self, names: Collection[str]) -> None:
-        # The file goes first: if the keychain then fails, the key is still
-        # saved there, as the caller's error message says.
-        self._file.remove(set(names))
+        """Delete the keychain items, then the file lines.
+
+        A keychain item that cannot be deleted is tombstoned before the file
+        line goes, so it is never used again and the key screen says a copy
+        may remain; the removal itself succeeds. If the tombstone or the file
+        cannot be written, the error goes on and the key is still in use, as
+        the caller's message says.
+        """
         secret_names = [name for name in names if is_secret_name(name)]
+        undeleted: list[str] = []
         for name in secret_names:
-            self._keychain.delete(name)
-        _update_tombstones(self._file, (), secret_names)
+            try:
+                self._keychain.delete(name)
+            except KeychainUnavailableError:
+                undeleted.append(name)
+        if undeleted:
+            _LOGGER.warning("A keychain copy of a key could not be removed; it is marked as not to be used.")
+            _update_tombstones(self._file, undeleted, ())
+        self._file.remove(set(names))
+        try:
+            _update_tombstones(self._file, (), [name for name in secret_names if name not in undeleted])
+        except (OSError, ValueError) as error:
+            # The key is gone from both places; a leftover tombstone names an
+            # absent item and is cleared at the next keychain start.
+            _LOGGER.warning("Clearing a keychain tombstone failed (%s)", type(error).__name__)
 
     def stored_in(self, environ: Mapping[str, str], names: Sequence[str]) -> StoreLocation | None:
         if self.source(environ, names) != "app store":
@@ -301,13 +323,13 @@ class KeychainKeyStore(KeyStore):
         names: Iterable[str],
         protected: Collection[str],
     ) -> None:
-        """Load keychain keys into ``environ``; the file wins where it is newer.
+        """Load keychain keys into ``environ``.
 
-        A tombstoned item is deleted and never loaded. A file value that
-        differs from the keychain's was saved later (in file mode or by hand):
-        it stays in use and the keychain item is deleted, or tombstoned when
-        the delete fails. A file value equal to the keychain's is a leftover
-        duplicate: the file line goes.
+        A tombstoned item (one a file-mode save or a removal could not delete)
+        is deleted and never loaded, so the file value saved after it stays in
+        use. Otherwise the keychain wins: a file value equal to it is a
+        leftover duplicate and its line goes; a different file value is left
+        untouched and logged by name only.
         """
         tombstones = read_tombstones(self._file)
         stale: set[str] = set()
@@ -322,7 +344,7 @@ class KeychainKeyStore(KeyStore):
                     gone.add(name)
                     continue
                 in_file = self._file.get(name)
-                if name in tombstones or (in_file is not None and in_file != in_keychain):
+                if name in tombstones:
                     try:
                         self._keychain.delete(name)
                     except KeychainUnavailableError:
@@ -334,8 +356,13 @@ class KeychainKeyStore(KeyStore):
                 _LOGGER.warning("Reading a key from the keychain failed at startup")
                 continue
             environ[name] = in_keychain
-            if in_file is not None:
+            if in_file == in_keychain:
                 duplicates.add(name)
+            elif in_file is not None:
+                _LOGGER.warning(
+                    "The protected file holds a different %s than the keychain; the keychain copy is used.",
+                    name,
+                )
         try:
             if duplicates:
                 self._file.remove(duplicates)
@@ -471,13 +498,14 @@ def select_key_store(
     mode = key_store_mode(environ)
     if mode == "env":
         return KeyStoreChoice(store=DotenvKeyStore(project_root), kind="environment", message=ENVIRONMENT_MESSAGE)
+    if mode == "file":
+        # The user chose the file: keyring is not even imported.
+        return KeyStoreChoice(
+            store=FileKeyStore(project_root, keychain=None), kind="file", message=FILE_CHOSEN_MESSAGE,
+        )
     service = keychain_service(environ)
     member = _resolve_backend(backend, approved)
     keychain = KeychainAccess(member, service) if member is not None else None
-    if mode == "file":
-        return KeyStoreChoice(
-            store=FileKeyStore(project_root, keychain=keychain), kind="file", message=FILE_CHOSEN_MESSAGE,
-        )
     if member is None:
         _LOGGER.warning("No keychain: no approved keyring backend; keys are saved in the protected file.")
     elif not _probe(member, service):
@@ -513,7 +541,7 @@ def load_keychain_keys(
 
     A name in ``protected`` (set by the shell) is never overwritten. Otherwise
     a keychain key wins over a config/app.env value; see
-    KeychainKeyStore.load_into for tombstones and newer file values.
+    KeychainKeyStore.load_into for tombstones and differing file values.
     """
     store = choice.store
     if isinstance(store, KeychainKeyStore):

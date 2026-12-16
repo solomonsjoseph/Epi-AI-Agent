@@ -45,6 +45,7 @@ from utils.model_runtime_profiles import (
 from utils.keychain_store import open_key_store
 from utils.provider_setup import (
     COMPATIBLE_ENDPOINTS_HINT,
+    KEY_STORE_MODE_ENV,
     DotenvKeyStore,
     KeyStore,
     OPENROUTER_MODELS_HINT,
@@ -86,6 +87,21 @@ _GUARDED_PYTHON_WARNING = (
 
 class StartupConfigurationError(RuntimeError):
     """A startup problem the participant can correct without a traceback."""
+
+
+_KEYS_FROM_ENVIRONMENT_MESSAGE = (
+    f"{KEY_STORE_MODE_ENV}=env: keys come from the environment, so this app does not "
+    "save them. Set OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, or "
+    "BEDROCK_API_KEY and BEDROCK_REGION in the environment, then restart."
+)
+
+
+def _keys_only_from_environment(environ: Mapping[str, str]) -> bool:
+    """REPORT_AGENT_KEY_STORE=env: the terminal menu never saves a key.
+
+    A container without the setting keeps its terminal menu, as before.
+    """
+    return str(environ.get(KEY_STORE_MODE_ENV, "") or "").strip().lower() == "env"
 
 
 def ensure_guarded_python_acknowledgement(
@@ -445,6 +461,9 @@ def configure_and_verify_providers(
     has_selected_custom = bool(enabled_custom_endpoint_ids(environ))
     chose_web_setup = False
     bedrock_failed = False
+    read_only = _keys_only_from_environment(environ)
+    if (force or not (has_builtin or has_selected_custom)) and read_only:
+        raise StartupConfigurationError(_KEYS_FROM_ENVIRONMENT_MESSAGE)
     if force or not (has_builtin or has_selected_custom):
         chose_web_setup = _configure_provider_menu(
             store=store,
@@ -538,6 +557,9 @@ def configure_and_verify_providers(
             label = _provider_label(endpoint.provider)
             output_fn(f"{label} validation failed: {error}")
             if endpoint.provider == PROVIDER_OPENAI_COMPATIBLE:
+                continue
+            if read_only:
+                output_fn(_KEYS_FROM_ENVIRONMENT_MESSAGE)
                 continue
             if _prompt_verified_builtin_key(
                 endpoint,
