@@ -1,8 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { AppForTesting } from "./App";
+import App, { AppForTesting } from "./App";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AttachmentComposer from "./AttachmentComposer";
-import { getUploadPlug, isUploadPlugUnconfigured } from "./apiClient";
+import { createApiClient, getUploadPlug, isUploadPlugUnconfigured } from "./apiClient";
 import type { AttachmentManifestSummary } from "./types";
 
 const MESSAGE = "Uploads are disabled until the upload checker is configured";
@@ -86,12 +86,16 @@ const PASSED = [
   { id: "attachment-" + "b".repeat(32), filename: "Data Dictionary.txt", kind: "document", mime: "text/plain", byte_size: 9, status: "staged", deidentified: true },
 ];
 
-function renderApp(plug: unknown, archive?: () => Promise<Response>) {
+function stubServer(
+  plug: unknown,
+  archive?: () => Promise<Response>,
+  options: () => unknown = () => OPTIONS,
+) {
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const path = new URL(String(input), "http://app.test").pathname;
-    if (path === "/api/runtime/options") return json(OPTIONS);
+    if (path === "/api/runtime/options") return json(options());
     if (path === "/api/runtime") return json(SETTINGS);
     if (path === "/api/upload-plug") return json(plug);
     if (path === "/api/threads") return json({ thread_id: "t1" });
@@ -109,8 +113,48 @@ function renderApp(plug: unknown, archive?: () => Promise<Response>) {
     setItem: (key: string, value: string) => void kept.set(key, value),
     removeItem: (key: string) => void kept.delete(key),
   });
+  return fetchImpl;
+}
+
+function renderApp(plug: unknown, archive?: () => Promise<Response>, options?: () => unknown) {
+  const fetchImpl = stubServer(plug, archive, options);
   render(<AppForTesting fetchImpl={fetchImpl as unknown as typeof fetch} loadConversationHistory={false} />);
   return fetchImpl;
+}
+
+const NO_MODEL_OPTIONS = { ...OPTIONS, models: [] };
+const NO_MODEL_NOTE = "Sending is off until an API key is added.";
+const threadPosts = (fetchImpl: ReturnType<typeof stubServer>) =>
+  fetchImpl.mock.calls.filter(
+    ([url, init]) => String(url).endsWith("/api/threads") && (init as RequestInit | undefined)?.method === "POST",
+  );
+
+// Opens the checker's window from the paperclip, then answers as the checker does when the
+// researcher accepts: the staged passed files appear with a "Download passed files" button.
+async function acceptPlugUpload() {
+  const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
+  await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(clip);
+  const frame = (await screen.findByRole("dialog")).querySelector("iframe") as HTMLIFrameElement;
+  const source = frame.contentWindow as Window;
+  vi.spyOn(source, "postMessage").mockImplementation(() => undefined);
+  const send = (data: unknown) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", { data, origin: PLUG_INFO.origin, source }));
+    });
+  send({ type: "ready", contract: "5" });
+  send({ type: "done", contract: "5", thread_id: "t1", handle: "h".repeat(32) });
+  return (await screen.findByRole("button", { name: "Download passed files" })) as HTMLButtonElement;
+}
+
+// Records the file name of every download the app saves.
+function captureDownloads() {
+  const saved: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    saved.push(this.download);
+  });
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:passed"), revokeObjectURL: vi.fn() }));
+  return saved;
 }
 
 describe("The paperclip in the app", () => {
@@ -134,24 +178,8 @@ describe("The paperclip in the app", () => {
 
   async function acceptedApp(archive?: () => Promise<Response>) {
     const fetchImpl = renderApp(PLUG_INFO, archive);
-    const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
-    await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
-    fireEvent.click(clip);
-    const frame = (await screen.findByRole("dialog")).querySelector("iframe") as HTMLIFrameElement;
-    const source = frame.contentWindow as Window;
-    vi.spyOn(source, "postMessage").mockImplementation(() => undefined);
-    const send = (data: unknown) =>
-      act(() => {
-        window.dispatchEvent(new MessageEvent("message", { data, origin: PLUG_INFO.origin, source }));
-      });
-    send({ type: "ready", contract: "5" });
-    send({ type: "done", contract: "5", thread_id: "t1", handle: "h".repeat(32) });
-    const button = (await screen.findByRole("button", { name: "Download passed files" })) as HTMLButtonElement;
-    const saved: string[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      saved.push(this.download);
-    });
-    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:passed"), revokeObjectURL: vi.fn() }));
+    const button = await acceptPlugUpload();
+    const saved = captureDownloads();
     const archiveCalls = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/plug-attachments/archive"));
     return { button, saved, archiveCalls };
   }
@@ -214,6 +242,55 @@ describe("The paperclip in the app", () => {
     expect(picker).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("PHI checker: off")).toBeTruthy();
+  });
+
+  it.each([
+    { checker: "on", plug: PLUG_INFO, clipName: "Attach a study ZIP" },
+    { checker: "off", plug: null, clipName: "Attach files" },
+  ])("with no model and the checker $checker, attaching stays off and no conversation starts", async ({ plug, clipName }) => {
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    const fetchImpl = renderApp(plug, undefined, () => NO_MODEL_OPTIONS);
+    await screen.findByText(NO_MODEL_NOTE);
+    // the clip's name says the checker answer is in, so only the missing model can hold it off
+    const clip = (await screen.findByRole("button", { name: clipName })) as HTMLButtonElement;
+    if (plug === null) await screen.findByText("PHI checker: off");
+    const input = screen.getByTestId("attachment-file-input") as HTMLInputElement;
+    expect(clip.disabled).toBe(true);
+    expect(input.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(clip);
+    // a file that reaches the hidden input anyway is held back by the app, not only by the button
+    fireEvent.change(input, { target: { files: [new File(["a,b"], "visits.csv", { type: "text/csv" })] } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(threadPosts(fetchImpl)).toHaveLength(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(picker).not.toHaveBeenCalled();
+  });
+
+  it("with no model, files already staged can still be downloaded and removed", async () => {
+    let options: unknown = OPTIONS;
+    const fetchImpl = stubServer(PLUG_INFO, undefined, () => options);
+    const apiClient = createApiClient({ fetchImpl: fetchImpl as unknown as typeof fetch });
+    const view = render(<App apiClient={apiClient} loadConversationHistory={false} providerVersion={0} />);
+    const downloadAll = await acceptPlugUpload();
+    // the last provider key is removed: the model list reloads empty, the staged files stay
+    options = NO_MODEL_OPTIONS;
+    view.rerender(<App apiClient={apiClient} loadConversationHistory={false} providerVersion={1} />);
+    await screen.findByText(NO_MODEL_NOTE);
+    expect((screen.getByRole("button", { name: "Attach a study ZIP" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    for (const attachment of PASSED) {
+      const download = screen.getByRole("button", { name: `Download ${attachment.filename}` }) as HTMLButtonElement;
+      const remove = screen.getByRole("button", { name: `Remove ${attachment.filename}` }) as HTMLButtonElement;
+      expect(download.disabled).toBe(false);
+      expect(remove.disabled).toBe(false);
+    }
+    expect(downloadAll.disabled).toBe(false);
+    const saved = captureDownloads();
+    fireEvent.click(downloadAll);
+    await waitFor(() => expect(saved).toEqual(["passed_files.zip"]));
   });
 });
 
