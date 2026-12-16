@@ -117,7 +117,9 @@ Configure the providers you want in `.env`:
   `epi-ai-agent`).
 - **Limits:** the upload plug reads keys from `.env` and cannot see keychain
   keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
-  once for keychain access to each saved key.
+  once for keychain access to each saved key. If the keychain gets in the way
+  (a key too long for the Windows Credential Locker, or a locked Secret Service
+  on a headless Linux machine), set `REPORT_AGENT_KEY_STORE=file`.
 
 For a local vLLM server, run `python run_fastapi.py --reconfigure` and choose
 **Connect to a compatible endpoint**. For HPC setup, see

@@ -193,6 +193,30 @@ class KeychainKeyStore(KeyStore):
                 held.append(name)
         return tuple(held)
 
+    def drop_file_copies(self, names: Collection[str]) -> tuple[str, ...]:
+        """Drop each file line whose value equals the keychain's; return the names that differ.
+
+        An equal copy is a duplicate this app left behind, so removing it loses
+        nothing. A different value (for example one typed into the file by
+        hand) is left alone: the keychain value is the one in use.
+        """
+        duplicates: set[str] = set()
+        differing: list[str] = []
+        for name in names:
+            if not is_secret_name(name):
+                continue
+            in_keychain = self.keychain_value(name)
+            in_file = self._file.get(name)
+            if in_keychain is None or in_file is None:
+                continue
+            if in_file == in_keychain:
+                duplicates.add(name)
+            else:
+                differing.append(name)
+        if duplicates:
+            self._file.remove(duplicates)
+        return tuple(differing)
+
     def move_to_keychain(self, names: Collection[str]) -> None:
         """Copy each file value into the keychain, read it back, then drop the file line.
 
@@ -339,11 +363,13 @@ def load_keychain_keys(
 
     A name in ``protected`` (set by the shell) is never overwritten. A keychain
     key wins over a file or config/app.env value of the same name, as a .env
-    value wins over config/app.env.
+    value wins over config/app.env. A file line equal to the keychain value
+    is a leftover duplicate and is removed, so a key is kept in one place.
     """
     store = choice.store
     if not isinstance(store, KeychainKeyStore):
         return
+    loaded: list[str] = []
     for name in startup_key_names(environ):
         if name in protected:
             continue
@@ -354,6 +380,17 @@ def load_keychain_keys(
             continue
         if value is not None:
             environ[name] = value
+            loaded.append(name)
+    try:
+        differing = store.drop_file_copies(loaded)
+    except (OSError, ValueError) as error:
+        _LOGGER.warning("Removing a duplicate key from the protected file failed (%s)", type(error).__name__)
+        return
+    for name in differing:
+        _LOGGER.warning(
+            "The protected file holds a different %s than the keychain; the keychain copy is used.",
+            name,
+        )
 
 
 def open_key_store(
