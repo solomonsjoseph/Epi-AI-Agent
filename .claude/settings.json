@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "rm -rf ./scratch/* ./tmpclaude-*-cwd && touch ./scratch/.gitkeep"
+          }
+        ]
+      }
+    ]
+  }
+}
