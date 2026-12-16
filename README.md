@@ -155,8 +155,10 @@ Configure the providers you want in `.env`:
   the project folder and a key store kept in `.env`
   (`REPORT_AGENT_KEY_STORE=file`), and other bypasses exist (for example
   through `sys.modules` or objects the allowed libraries expose).
-- **Limits:** the upload plug reads keys from `.env` and cannot see keychain
-  keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
+- **Limits:** the upload checker (plug) reads no key of its own: for each
+  upload window this app lends it the conversation's Anthropic or Amazon
+  Bedrock key, from wherever the app holds it (keychain or file), and the
+  checker drops it at Accept (see "Key lease" below). On macOS, a new Python build (for example a recreated `.venv`) may ask
   once for keychain access to each saved key. If the keychain gets in the way
   (a key too long for the Windows Credential Locker, or a locked Secret Service
   on a headless Linux machine), set `REPORT_AGENT_KEY_STORE=file`.
@@ -232,8 +234,9 @@ With no URL and the setting off, the app behaves as before and shows a
   memory (the ZIP itself is never written to disk or logged), checks it against
   the plug's manifest and stages each file under the name it was uploaded with
   (`Riverbend Heart (v2)_DATA.csv`), all or none, through the normal upload
-  checks. The dictionary, forms and metadata arrive byte for byte as uploaded,
-  so a PDF form arrives as a PDF.
+  checks. The checker rewrites the author fields of Word, Excel and PDF files
+  and retypes the fields of a `datapackage.json`; otherwise the dictionary,
+  forms and metadata arrive as uploaded, so a PDF form arrives as a PDF.
 - Files staged this way show a "Passed upload checker" badge on the composer
   chip and the message card. The model sees a `deidentified` mark on them and,
   on each dataset, the checker's per-column record in short: the method (Safe
@@ -263,15 +266,53 @@ With no URL and the setting off, the app behaves as before and shows a
   Harbor or Expert Determination and answers Keep or Remove for any column the
   checker asks about. These choices are made in the checker, not in this app.
 
-### Contract version 5 (pinned)
+### Key lease
+
+The checker reads no model key from its environment or files. It borrows the
+researcher's key for one upload window (contract 6, required):
+
+- When the window opens, before the checker's page loads, the browser asks this
+  app for a lease (`POST /api/upload-plug/lease`, body `{"thread_id": ...}`,
+  the conversation id only). This app reads the key of the provider the
+  conversation's model runs on, the same way that model's own calls read it,
+  and sends it to the checker server to server:
+  `PUT {url}/v1/threads/{thread_id}/lease` with
+  `{"provider": "anthropic", "key": ...}` or
+  `{"provider": "bedrock", "key": ..., "region": ...}`. The browser gets `204`
+  or an error code, never the key; the key never goes through the checker's
+  page, its messages or its URL.
+- Only Anthropic and Amazon Bedrock keys can be lent. A conversation whose
+  model runs on OpenAI, OpenRouter or a compatible endpoint gets
+  `LEASE_PROVIDER_UNSUPPORTED` ("The PHI checker can use only an Anthropic or
+  Amazon Bedrock key. Add one in User > Add API key."); one with no usable key
+  gets `LEASE_NO_KEY` ("Add an Anthropic or Amazon Bedrock key in User > Add
+  API key first."). The window then does not open.
+- The checker holds the key in memory only and drops it itself when the
+  researcher presses Accept, and on cancel, refusal or expiry. When the window
+  closes (done, cancel, close or page unload) the browser also asks this app to
+  release it (`DELETE /api/upload-plug/lease/{thread_id}`, best effort), and
+  this app sends `DELETE {url}/v1/threads/{thread_id}/lease`.
+- This app keeps no copy beyond the one request and never logs the key, puts
+  it in an error or returns it. The key is read fresh at each window open, so
+  a saved, removed or moved key, or a restart, takes effect at the next one.
+- The key travels only to the configured checker URL: plain `http` only when
+  its host is `127.0.0.1`, `localhost` or `::1`, `https` for any other host.
+  The routes take the key routes' guard (this computer, this app's own page).
+- Plug answers: `204` is the only success; `401`/`403` and any other `4xx`
+  (including `422` for a region it does not allow) are `PLUG_REJECTED` with a
+  fixed message, `409` is `CONTRACT_MISMATCH`, and any `5xx`, timeout or
+  connection error is `PLUG_UNREACHABLE`. Nothing the checker writes is shown.
+
+### Contract version 6 (pinned)
 
 Browser and plug page (`postMessage`, exact origin and source window checked
 both ways):
 
-- The app loads `{origin}/embed?thread_id={id}&contract=5`.
+- The app loads `{origin}/embed?thread_id={id}&contract=6`, after the key
+  lease is held.
 - Plug to app: `{type: "ready"}`, `{type: "done", thread_id, handle}`,
   `{type: "cancel"}`, `{type: "error", code}`; every message carries
-  `contract: "5"`. The page sends `error` only as `PLUG_REJECTED`; codes are
+  `contract: "6"`. The page sends `error` only as `PLUG_REJECTED`; codes are
   `[A-Z_]` only, and anything else becomes `PLUG_REJECTED`. An `error` on another contract version, and a
   `CONTRACT_MISMATCH` the app server gets when it pulls the files, show the
   same contract-mismatch message.
@@ -284,11 +325,12 @@ both ways):
   1 to 100); its dictionaries, forms and package description ride along, up to 50.
 - A handle matches `^[A-Za-z0-9_-]{16,128}$`.
 
-App server and plug (`Authorization: Bearer {secret}`, `X-Gate-Contract: 5`,
-query `thread_id`, no redirects, no proxy settings from the environment):
+App server and plug (`Authorization: Bearer {secret}`, `X-Gate-Contract: 6`,
+no redirects, no proxy settings from the environment; the delivery routes also
+carry the query `thread_id`, the lease routes above carry none):
 
 - `GET {url}/v1/deliveries/{handle}` returns
-  `{contract: "5", archive: {size, sha256}, members: [{path, mime, size, sha256}, ...], record: {path, mime, size, sha256}}`.
+  `{contract: "6", archive: {size, sha256}, members: [{path, mime, size, sha256}, ...], record: {path, mime, size, sha256}}`.
   Each `path` is a role folder (`dataset`, `dictionary`, `forms` or `metadata`)
   and the uploaded file name: printable ASCII, no slash or backslash,
   starting with a letter, digit, `_` or `(`, at most 200 characters before
