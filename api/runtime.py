@@ -87,6 +87,7 @@ from utils.dataset_artifacts import (
     load_dataset_artifact,
 )
 from utils.attachment_artifacts import (
+    GATE_CONTEXT_FILES,
     AttachmentError,
     LocalAttachmentStore,
     file_count_problem,
@@ -2465,7 +2466,8 @@ class ReportAgentApiRuntime:
         limits = self.attachment_store.limits
         if (
             not attachment_ids
-            or len(attachment_ids) > limits.max_files_per_message
+            # at most what one message of checker files may hold (file_count_problem below says it exactly)
+            or len(attachment_ids) > limits.max_gate_data_files + GATE_CONTEXT_FILES
             or len(set(attachment_ids)) != len(attachment_ids)
         ):
             raise KeyError(thread_id)
@@ -2473,6 +2475,7 @@ class ReportAgentApiRuntime:
         scope = self._attachment_scope(identity, thread_id)
         store = self.attachment_store
         files: list[tuple[str, bytes]] = []
+        data_tables = 0
         for attachment_id in attachment_ids:
             manifest = store.require(scope, attachment_id)
             if manifest.get("deidentified") is not True or manifest.get("status") != "staged":
@@ -2481,6 +2484,10 @@ class ReportAgentApiRuntime:
             if not _plain_file_name(name):
                 raise AttachmentError("ATTACHMENT_CORRUPTED", "a staged file name is not a plain file name")
             files.append((name, store.read_bytes(scope, attachment_id)))
+            data_tables += isinstance(manifest.get("deidentification"), dict)
+        # the counts one message of these files may hold: data tables and the other checker files
+        if file_count_problem(0, data_tables, len(files) - data_tables, limits) is not None:
+            raise KeyError(thread_id)
         if len({name.casefold() for name, _content in files}) != len(files):
             raise AttachmentError("NAME_CLASH", "two of the chosen files have the same name")
         buffer = io.BytesIO()

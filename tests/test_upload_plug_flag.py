@@ -760,6 +760,36 @@ def test_passed_files_download_is_one_zip_of_the_staged_plug_files(tmp_path) -> 
             assert not stored.read_bytes().startswith(b"PK\x03\x04"), stored
 
 
+def test_passed_files_download_takes_a_delivery_wider_than_ten_files(tmp_path) -> None:
+    import io
+    import zipfile
+
+    from utils.attachment_artifacts import GATE_CONTEXT_FILES
+
+    # one checker delivery counts data tables against max_gate_data_files and the rest against
+    # GATE_CONTEXT_FILES, never against the plain cap of 10: all of it downloads, as it can be sent
+    runtime, client, _ids = _pulled(tmp_path)
+    limits = runtime.attachment_store.limits
+    names = [f"table_{i:02d}.csv" for i in range(limits.max_gate_data_files)] + [f"form_{i:02d}.txt" for i in range(12)]
+    wide = runtime.stage_attachments(
+        THREAD_ID,
+        [(n, "text/csv" if n.endswith(".csv") else "text/plain", CSV if n.endswith(".csv") else TEXT) for n in names],
+        deidentified=True,
+        deidentification={n: _summary(1) for n in names if n.endswith(".csv")},
+    )
+    ids = [a.id for a in wide.attachments]
+    response = _passed(client, ids)
+    assert response.status_code == 200, response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
+        assert bundle.namelist() == names
+    # past what one message may hold (one more data table than the cap) the download fails as a whole
+    more = runtime.stage_attachments(
+        THREAD_ID, [("table_extra.csv", "text/csv", CSV)], deidentified=True, deidentification={"table_extra.csv": _summary(1)}
+    )
+    assert _passed(client, ids + [more.attachments[0].id]).status_code == 404
+    assert len(ids) < limits.max_gate_data_files + GATE_CONTEXT_FILES
+
+
 def test_passed_files_download_refuses_what_did_not_pass_or_is_not_staged_here(tmp_path) -> None:
     from api.auth import AuthenticatedUser, RequestIdentity
 
@@ -789,13 +819,20 @@ def test_passed_files_download_refuses_what_did_not_pass_or_is_not_staged_here(t
 )
 def test_passed_files_download_refuses_a_path_for_an_id(tmp_path, attachment_id: str) -> None:
     _runtime, client, ids = _pulled(tmp_path)
-    assert _passed(client, ids[:1] + [attachment_id]).status_code == 404
+    response = _passed(client, ids[:1] + [attachment_id])
+    assert (response.status_code, response.json()["detail"]) == (404, "Passed files not found")
 
 
-@pytest.mark.parametrize("thread", ["%2E%2E", "..%2Fthread-1", "thread-1%00"])
-def test_passed_files_download_refuses_a_path_for_a_thread(tmp_path, thread: str) -> None:
+# a thread id that decodes to a path reaches the route and is refused there (".." and a NUL), or,
+# holding a "/", matches no route at all
+@pytest.mark.parametrize(
+    "thread, detail",
+    [("%2E%2E", "Passed files not found"), ("thread-1%00", "Passed files not found"), ("..%2Fthread-1", "Not Found")],
+)
+def test_passed_files_download_refuses_a_path_for_a_thread(tmp_path, thread: str, detail: str) -> None:
     _runtime, client, ids = _pulled(tmp_path)
-    assert _passed(client, ids, thread=thread).status_code == 404
+    response = _passed(client, ids, thread=thread)
+    assert (response.status_code, response.json()["detail"]) == (404, detail)
 
 
 def test_passed_files_download_refuses_a_stored_name_that_is_a_path_or_a_clash(tmp_path) -> None:
