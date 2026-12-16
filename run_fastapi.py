@@ -42,6 +42,7 @@ from utils.model_runtime_profiles import (
     enabled_custom_endpoint_ids,
     load_custom_endpoint_entries,
 )
+from utils.keychain_store import open_key_store
 from utils.provider_setup import (
     COMPATIBLE_ENDPOINTS_HINT,
     DotenvKeyStore,
@@ -51,6 +52,7 @@ from utils.provider_setup import (
     compatible_endpoint_options,
     discover_compatible_endpoint_profiles,
     enable_compatible_endpoint,
+    keys_from_environment,
     normalize_secret_input,
     remove_bedrock,
     remove_provider_key,
@@ -143,12 +145,16 @@ def load_startup_environment(
     *,
     project_root: str | Path = PROJECT_ROOT,
     environ: Mapping[str, str] = os.environ,
-) -> None:
-    load_app_environment(
+) -> frozenset[str]:
+    """Load config/app.env and .env; return the names the shell set.
+
+    Natively, inherited *_API_KEY values are dropped so only the app's own
+    key store supplies keys. In a container or with REPORT_AGENT_KEY_STORE=env
+    the platform injects the keys, so they are kept.
+    """
+    return load_app_environment(
         project_root,
-        local_api_keys_only=(
-            environ.get("REPORT_AGENT_CONTAINER", "").strip() != "1"
-        ),
+        local_api_keys_only=not keys_from_environment(environ),
     )
 
 
@@ -412,15 +418,20 @@ def configure_and_verify_providers(
     persist: Callable[[str | Path, dict[str, str]], None] = persist_local_env_values,
     force: bool = False,
     bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
+    store: KeyStore | None = None,
 ) -> ModelAvailability:
     """Configure providers, verify each one, and return usable model IDs.
 
     Outside a container, returns a setup-required catalog (no usable model)
     instead of failing when the user chose web setup or a saved Bedrock key
     no longer verifies, so the browser key screen can fix it.
+
+    ``store`` is the key store picked at startup (the web key screen uses the
+    same one); without it, the project .env written through ``persist``.
     """
     # Provider keys and the endpoint choice are read and written only here.
-    store = DotenvKeyStore(project_root, persist=persist)
+    if store is None:
+        store = DotenvKeyStore(project_root, persist=persist)
     remove_local_env_values(project_root, _DEPRECATED_LOCAL_ENV_KEYS)
     for key in _DEPRECATED_LOCAL_ENV_KEYS - {"REPORT_AGENT_CHECKPOINT_DB_PATH"}:
         environ.pop(key, None)
@@ -738,12 +749,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     show_provider_setup_log_lines()
     try:
         validate_python_version()
-        load_startup_environment()
+        shell_names = load_startup_environment()
+        # Once, right after the files: a keychain key wins over a file value
+        # of the same name, never over one the shell set.
+        key_store = open_key_store(PROJECT_ROOT, os.environ, shell_names)
+        print(f"Provider keys: {key_store.message}")
         ensure_guarded_python_acknowledgement()
         configure_native_runtime()
         prepare_environment()
         model_availability = configure_and_verify_providers(
-            force=args.reconfigure
+            force=args.reconfigure,
+            store=key_store.store,
         )
         validate_startup(model_availability=model_availability)
     except StartupConfigurationError as exc:
@@ -763,6 +779,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         environ=os.environ,
         model_availability=model_availability,
         project_root=PROJECT_ROOT,
+        key_store=key_store,
     )
 
     print(f"Epidemiology Research Agent: http://{args.host}:{args.port}")

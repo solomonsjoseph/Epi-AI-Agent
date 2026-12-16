@@ -293,7 +293,10 @@ async def _read_provider_request(request: Request, fields: str) -> dict[str, obj
 _PROVIDER_SETUP_STATUS_CODES = {
     "WEB_SETUP_UNAVAILABLE": 403,
     "KEY_READ_ONLY": 409,
+    "KEYCHAIN_UNAVAILABLE": 409,
+    "KEY_NOT_IN_FILE": 409,
     "SAVE_FAILED": 500,
+    "MOVE_FAILED": 500,
 }
 
 
@@ -862,6 +865,8 @@ def _add_provider_setup_routes(
     # other name can reach the controller.
     for provider in KEY_PROVIDERS:
         _add_key_provider_routes(api, provider, guarded, run_setup, provider_setup)
+    for provider in (*KEY_PROVIDERS, "bedrock"):
+        _add_move_to_keychain_route(api, provider, guarded, run_setup, provider_setup)
 
 
 def _add_key_provider_routes(
@@ -881,6 +886,28 @@ def _add_key_provider_routes(
     path = f"/api/providers/{provider}"
     api.add_api_route(path, save_key, methods=["POST"], dependencies=guarded, name=f"save_{provider}_key")
     api.add_api_route(path, remove_key, methods=["DELETE"], dependencies=guarded, name=f"remove_{provider}_key")
+
+
+def _add_move_to_keychain_route(
+    api: APIRouter,
+    provider: str,
+    guarded: list[Any],
+    run_setup: Callable[..., Any],
+    provider_setup: ProviderSetupController,
+) -> None:
+    # The body carries nothing, but it must still be JSON: a cross-site page
+    # cannot send that without a preflight, which the Origin check refuses.
+    async def move_to_keychain(request: Request) -> dict[str, Any]:
+        await _read_provider_request(request, "nothing in it")
+        return await run_setup(provider_setup.move_to_keychain, provider)
+
+    api.add_api_route(
+        f"/api/providers/{provider}/move-to-keychain",
+        move_to_keychain,
+        methods=["POST"],
+        dependencies=guarded,
+        name=f"move_{provider}_key_to_keychain",
+    )
 
 
 def _mount_static_frontend(app: FastAPI, static_dir: str | Path | None) -> None:

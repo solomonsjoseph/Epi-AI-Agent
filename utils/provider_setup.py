@@ -6,8 +6,9 @@ apart. They cover the OpenAI, Anthropic and OpenRouter keys, the Amazon
 Bedrock key and region, and the choice of a registered compatible endpoint.
 
 Every read, write, removal and source lookup of a stored key goes through one
-KeyStore. The project .env (owner-only, mode 600) is the only backend today;
-another backend, such as the OS keychain, is one more KeyStore subclass.
+KeyStore. The OS keychain (utils.keychain_store) is the preferred backend; the
+project .env (owner-only, mode 600) is the fallback and keeps the settings
+that are not secrets, such as the Bedrock region.
 
 A key is a secret: no message, exception or log line built here contains it.
 Each save, replace and remove logs one line naming the provider and the
@@ -142,6 +143,14 @@ _KEY_CHECK_FALLBACK = "{label} could not check the key. Check the key and the ne
 # by this app's KeyStore, so the app may replace or remove it), "environment"
 # (the shell or the shared config/app.env, read-only here), or "none".
 KeySource = Literal["app store", "environment", "none"]
+# Where the app store keeps a value: the OS keychain or the protected file.
+StoreLocation = Literal["keychain", "file"]
+
+# How keys are kept: "auto" (the keychain when usable, else the file), "file",
+# or "env" (keys come from the environment the platform injects, read-only).
+KEY_STORE_MODE_ENV = "REPORT_AGENT_KEY_STORE"
+KeyStoreMode = Literal["auto", "file", "env"]
+_KEY_STORE_MODES: tuple[KeyStoreMode, ...] = ("auto", "file", "env")
 
 PersistFn = Callable[[str | Path, dict[str, str]], None]
 RemoveFn = Callable[[str | Path, set[str]], None]
@@ -198,6 +207,13 @@ class KeyStore(ABC):
         """The names in ``names`` whose value in use is the one this store holds."""
         return {name for name in names if self.source(environ, (name,)) == "app store"}
 
+    def stored_in(self, environ: Mapping[str, str], names: Sequence[str]) -> StoreLocation | None:
+        """Where this store keeps the values in use for ``names``; None when it does not hold them.
+
+        A backend that is neither the keychain nor the file says None.
+        """
+        return None
+
 
 class DotenvKeyStore(KeyStore):
     """The project .env file, rewritten atomically and owner-only (mode 600).
@@ -231,6 +247,9 @@ class DotenvKeyStore(KeyStore):
 
     def remove(self, names: Collection[str]) -> None:
         self._remove_values(self._project_root, set(names))
+
+    def stored_in(self, environ: Mapping[str, str], names: Sequence[str]) -> StoreLocation | None:
+        return "file" if self.source(environ, names) == "app store" else None
 
 
 class ProviderSetupError(ValueError):
@@ -570,6 +589,53 @@ def remove_provider_key(
     _log_key_change(label, "removed")
 
 
+def key_names(provider: str) -> tuple[str, ...]:
+    """The names a provider's key is read from: Bedrock has two, the others one."""
+    if provider == "bedrock":
+        return BEDROCK_KEY_NAMES
+    _key_provider_label(provider)
+    return (PROVIDER_API_KEY_ENVS[provider],)
+
+
+def move_key_to_keychain(
+    provider: str,
+    *,
+    store: KeyStore,
+    environ: Mapping[str, str],
+) -> None:
+    """Move a key this app keeps in the protected file into the keychain.
+
+    The keychain copy is written and read back first; the file line goes only
+    after the read-back matches, so a failed move deletes nothing. The value in
+    use does not change, so this process keeps working as it was.
+    """
+    from utils.keychain_store import KeychainKeyStore
+
+    label = provider_label(provider)
+    names = key_names(provider)
+    if not isinstance(store, KeychainKeyStore):
+        raise ProviderSetupError(
+            "KEYCHAIN_UNAVAILABLE",
+            "No keychain is available on this computer, so the key stays in the protected file.",
+        )
+    in_file = store.file_held_names(environ, names)
+    if not in_file:
+        raise ProviderSetupError(
+            "KEY_NOT_IN_FILE",
+            f"The {label} key is not saved in the protected file, so there is nothing to move.",
+        )
+    try:
+        store.move_to_keychain(in_file)
+    except (OSError, ValueError) as error:
+        _LOGGER.warning("Moving the %s key to the keychain failed (%s)", label, type(error).__name__)
+        raise ProviderSetupError(
+            "MOVE_FAILED",
+            f"The {label} key could not be moved to the keychain. "
+            "It is still saved in the protected file and in use.",
+        ) from None
+    _log_key_change(label, "moved to keychain")
+
+
 def compatible_endpoint_options(environ: Mapping[str, str]) -> dict[str, str]:
     """The compatible endpoints the terminal offers, as id to label, in its order.
 
@@ -782,9 +848,36 @@ def bedrock_key_status(environ: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
+def key_store_mode(environ: Mapping[str, str]) -> KeyStoreMode:
+    """The key store mode REPORT_AGENT_KEY_STORE asks for; a container is always "env".
+
+    Raises ValueError for any other value, so a typo fails at startup instead
+    of silently choosing a store.
+    """
+    if str(environ.get("REPORT_AGENT_CONTAINER", "") or "").strip() == "1":
+        return "env"
+    raw = str(environ.get(KEY_STORE_MODE_ENV, "") or "").strip().lower() or "auto"
+    for mode in _KEY_STORE_MODES:
+        if raw == mode:
+            return mode
+    raise ValueError(f"{KEY_STORE_MODE_ENV} must be one of: {', '.join(_KEY_STORE_MODES)}.")
+
+
+def keys_from_environment(environ: Mapping[str, str]) -> bool:
+    """True in a container or with REPORT_AGENT_KEY_STORE=env: keys are injected, read-only.
+
+    Lenient on purpose: an unknown mode is reported by key_store_mode at
+    startup, and here only "env" or a container count.
+    """
+    try:
+        return key_store_mode(environ) == "env"
+    except ValueError:
+        return False
+
+
 def web_setup_available(environ: Mapping[str, str]) -> bool:
-    """The web key screen writes the app's key store, so it runs only natively."""
-    return str(environ.get("REPORT_AGENT_CONTAINER", "") or "").strip() != "1"
+    """The web key screen writes the app's key store, so it never runs on injected keys."""
+    return not keys_from_environment(environ)
 
 
 __all__ = [
@@ -797,8 +890,11 @@ __all__ = [
     "KEY_PROVIDER_LABELS",
     "KeySetupResult",
     "DotenvKeyStore",
+    "KEY_STORE_MODE_ENV",
     "KeySource",
     "KeyStore",
+    "KeyStoreMode",
+    "StoreLocation",
     "NO_MODELS_MESSAGE",
     "OPENROUTER_MODELS_HINT",
     "ProviderSetupError",
@@ -807,6 +903,10 @@ __all__ = [
     "disable_compatible_endpoint",
     "discover_compatible_endpoint_profiles",
     "enable_compatible_endpoint",
+    "key_names",
+    "key_store_mode",
+    "keys_from_environment",
+    "move_key_to_keychain",
     "normalize_secret_input",
     "provider_label",
     "remove_bedrock",

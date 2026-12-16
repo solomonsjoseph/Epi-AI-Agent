@@ -30,13 +30,13 @@ from utils.provider_setup import (
     OPENROUTER_MODELS_HINT,
     CompatibleDiscoverer,
     CredentialVerifier,
-    DotenvKeyStore,
-    KeyStore,
     ProviderSetupError,
     bedrock_key_status,
     compatible_endpoint_options,
     disable_compatible_endpoint,
     enable_compatible_endpoint,
+    key_names,
+    move_key_to_keychain,
     provider_label,
     remove_bedrock,
     remove_provider_key,
@@ -45,6 +45,7 @@ from utils.provider_setup import (
     verify_compatible_endpoint,
     web_setup_available,
 )
+from utils.keychain_store import ENVIRONMENT_MESSAGE, KeyStoreChoice, file_choice
 
 
 EXTRA_ORIGINS_ENV = "REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS"
@@ -64,7 +65,10 @@ def _container_message(provider: str) -> str:
         names = ENABLED_CUSTOM_ENDPOINTS_ENV
     else:
         names = PROVIDER_API_KEY_ENVS[provider]
-    return f"In the container, set {names} in the container environment instead, then restart it."
+    return (
+        "This app reads its keys from the environment it runs in (a container or a cloud "
+        f"platform), so set {names} there instead, then restart the app."
+    )
 
 
 class ProviderSetupController:
@@ -85,12 +89,14 @@ class ProviderSetupController:
         discoverer: BedrockDiscoverer | None = None,
         verifier: CredentialVerifier | None = None,
         compatible_discoverer: CompatibleDiscoverer | None = None,
-        store: KeyStore | None = None,
+        key_store: KeyStoreChoice | None = None,
     ) -> None:
         self._availability = availability
         self._environ = environ
-        # Every key read, write, removal and source lookup goes through this.
-        self._store = store or DotenvKeyStore(project_root)
+        # The store picked at startup (utils.keychain_store.open_key_store).
+        # Every key read, write, removal and source lookup goes through it.
+        self._key_store = key_store or file_choice(project_root)
+        self._store = self._key_store.store
         self._apply = apply
         self._discoverer = discoverer
         self._verifier = verifier
@@ -129,6 +135,19 @@ class ProviderSetupController:
 
     def _source(self, names: tuple[str, ...]) -> str:
         return self._store.source(self._environ, names)
+
+    def _stored_in(self, names: tuple[str, ...]) -> str | None:
+        return self._store.stored_in(self._environ, names)
+
+    def _key_store_status(self) -> dict[str, Any]:
+        """Where the app store is, in store-neutral words, and whether a key can move."""
+        if not self.web_setup_available:
+            return {"kind": "environment", "message": ENVIRONMENT_MESSAGE, "keychain_available": False}
+        return {
+            "kind": self._key_store.kind,
+            "message": self._key_store.message,
+            "keychain_available": self._key_store.keychain_available,
+        }
 
     def _compatible_status(self) -> dict[str, Any]:
         enabled = set(enabled_custom_endpoint_ids(self._environ))
@@ -183,6 +202,7 @@ class ProviderSetupController:
                 "configured": configured,
                 "state": self._provider_state(configured, provider),
                 "source": self._source((PROVIDER_API_KEY_ENVS[provider],)),
+                "stored_in": self._stored_in((PROVIDER_API_KEY_ENVS[provider],)),
             }
         providers[PROVIDER_OPENROUTER]["hint"] = (
             None if self._openrouter_models_registered() else OPENROUTER_MODELS_HINT
@@ -190,10 +210,12 @@ class ProviderSetupController:
         return {
             "setup_required": self._availability.setup_required,
             "web_setup_available": self.web_setup_available,
+            "key_store": self._key_store_status(),
             "bedrock": {
                 **bedrock,
                 "state": self._provider_state(bedrock["configured"], "bedrock"),
                 "source": self._source(BEDROCK_KEY_NAMES),
+                "stored_in": self._stored_in(BEDROCK_KEY_NAMES),
                 # A region from the shell or the shared config file is used
                 # as it is: the form shows it and cannot change it.
                 "region_source": self._source(("BEDROCK_REGION",)),
@@ -317,6 +339,18 @@ class ProviderSetupController:
                 environ=self._environ,
             )
             self._install(updated)
+        return self.status()
+
+    # --- moving a key from the protected file to the keychain ------------------
+
+    def move_to_keychain(self, provider: str) -> dict[str, Any]:
+        """Move a file-held key into the keychain; the value in use stays the same."""
+        if provider != "bedrock":
+            self._require_key_provider(provider)
+        self._require_web_setup(provider)
+        with self._lock:
+            self._require_app_managed(provider, key_names(provider))
+            move_key_to_keychain(provider, store=self._store, environ=self._environ)
         return self.status()
 
     # --- compatible endpoints -------------------------------------------------

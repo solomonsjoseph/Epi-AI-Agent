@@ -38,6 +38,7 @@ from graph.builder import build_graph
 from llm_vllm import build_chat_llm, build_openai_llm, resolve_provider_api_key
 from study_package.registry import discover_studies
 from utils.env_loader import PROJECT_ROOT, load_app_environment
+from utils.keychain_store import KeyStoreChoice, open_key_store
 from utils.provider_setup import CompatibleDiscoverer, CredentialVerifier
 from utils.model_availability import (
     ModelAvailability,
@@ -176,15 +177,22 @@ def build_application(
     bedrock_discoverer: BedrockDiscoverer | None = None,
     provider_verifier: CredentialVerifier | None = None,
     compatible_discoverer: CompatibleDiscoverer | None = None,
+    key_store: KeyStoreChoice | None = None,
 ) -> FastAPI:
     """Build one fully configured application from startup-time settings.
 
     A setup-required ``model_availability`` (no usable model) starts the app
     with no models so the browser can show the provider key screen.
+
+    ``key_store`` is the store run_fastapi picked at startup. Without it, an
+    app that loads its own environment picks one the same way; a caller that
+    passes ``environ`` gets the protected file.
     """
     if environ is None:
-        load_app_environment()
+        shell_names = load_app_environment()
         environ = os.environ
+        if key_store is None:
+            key_store = open_key_store(project_root, environ, shell_names)
 
     initial_catalog = model_availability or model_availability_from_configured_credentials(
         environ
@@ -357,6 +365,7 @@ def build_application(
         discoverer=bedrock_discoverer,
         verifier=provider_verifier,
         compatible_discoverer=compatible_discoverer,
+        key_store=key_store,
     )
     application = create_app(
         runtime=report_runtime,

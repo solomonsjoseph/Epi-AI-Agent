@@ -34,12 +34,15 @@ def load_app_environment(
     project_root: str | Path = PROJECT_ROOT,
     *,
     local_api_keys_only: bool = False,
-) -> None:
+) -> frozenset[str]:
     """Load shared defaults and the project's local environment file.
 
     When ``local_api_keys_only`` is enabled, inherited ``*_API_KEY`` values
     are discarded before loading the project files. This lets a local run use
-    only credentials explicitly present in the project's ``.env``.
+    only credentials explicitly present in the app's own key store.
+
+    Returns the names the shell set (after that discard): nothing loaded
+    later, such as a key from the keychain, may overwrite them.
     """
     if local_api_keys_only:
         for key in tuple(os.environ):
@@ -51,6 +54,7 @@ def load_app_environment(
     app_path = app_env_path_for_project(root)
     _load_env_file(app_path, protected_keys=protected_keys)
     _load_env_file(local_env_path_for_project(root), protected_keys=protected_keys)
+    return frozenset(protected_keys)
 
 
 def persist_local_env_values(
