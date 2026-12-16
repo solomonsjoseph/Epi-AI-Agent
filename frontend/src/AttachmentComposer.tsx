@@ -23,6 +23,8 @@ interface Props {
   checkerRequired?: boolean;
   // Set when the app can download the staged files that passed the upload checker as one ZIP.
   onDownloadPassed?: () => void;
+  // True while that download runs: the button stays off, so one click makes one request.
+  downloadingPassed?: boolean;
   onFilesSelected(files: File[]): void;
   onDismissError(index: number): void;
   onRemove(attachmentId: string): Promise<void>;
@@ -53,6 +55,7 @@ export default function AttachmentComposer({
   checkerUnknown = false,
   checkerRequired = false,
   onDownloadPassed,
+  downloadingPassed = false,
   onFilesSelected,
   onDismissError,
   onRemove,
@@ -118,8 +121,9 @@ export default function AttachmentComposer({
       ) : null}
       {onDownloadPassed && staged.some((attachment) => attachment.deidentified) ? (
         <button
+          aria-busy={downloadingPassed}
           className="attachment-download-passed"
-          disabled={disabled}
+          disabled={disabled || downloadingPassed}
           onClick={onDownloadPassed}
           title="Saves the files that passed the upload checker, as this app holds them, as one ZIP."
           type="button"

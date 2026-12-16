@@ -20,11 +20,13 @@ function renderComposer(
   attachment: AttachmentManifestSummary,
   onDownloadPassed?: () => void,
   disabled = false,
+  downloadingPassed = false,
 ) {
   return render(
     <AttachmentComposer
       action={null}
       disabled={disabled}
+      downloadingPassed={downloadingPassed}
       errors={[]}
       isUploading={false}
       onDismissError={vi.fn()}
@@ -80,15 +82,21 @@ describe("Passed upload checker badge", () => {
   });
 
   it("offers no download for plain uploads, without a handler, or while the app is busy", () => {
-    const { unmount } = renderComposer(staged(false), vi.fn());
+    const plain = renderComposer(staged(false), vi.fn());
     expect(screen.queryByRole("button", { name: "Download passed files" })).toBeNull();
-    unmount();
-    renderComposer(staged(true)).unmount();
+    plain.unmount();
+    const noHandler = renderComposer(staged(true));
     expect(screen.queryByRole("button", { name: "Download passed files" })).toBeNull();
-    renderComposer(staged(true), vi.fn(), true);
+    noHandler.unmount();
+    const busy = renderComposer(staged(true), vi.fn(), true);
     expect(
       (screen.getByRole("button", { name: "Download passed files" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+    busy.unmount();
+    renderComposer(staged(true), vi.fn(), false, true);  // a download already running
+    const running = screen.getByRole("button", { name: "Download passed files" }) as HTMLButtonElement;
+    expect(running.disabled).toBe(true);
+    expect(running.getAttribute("aria-busy")).toBe("true");
   });
 
   it("does not show on a composer chip for a plain upload", () => {

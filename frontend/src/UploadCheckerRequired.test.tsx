@@ -86,7 +86,7 @@ const PASSED = [
   { id: "attachment-" + "b".repeat(32), filename: "Data Dictionary.txt", kind: "document", mime: "text/plain", byte_size: 9, status: "staged", deidentified: true },
 ];
 
-function renderApp(plug: unknown) {
+function renderApp(plug: unknown, archive?: () => Promise<Response>) {
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   const fetchImpl = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -97,6 +97,7 @@ function renderApp(plug: unknown) {
     if (path === "/api/threads") return json({ thread_id: "t1" });
     if (path === "/api/threads/t1/plug-attachments") return json({ attachments: PASSED, errors: [] });
     if (path === "/api/threads/t1/plug-attachments/archive") {
+      if (archive) return archive();
       return new Response(new Blob(["PK"]), { status: 200, headers: { "Content-Type": "application/zip" } });
     }
     return new Response(JSON.stringify({ detail: "not stubbed" }), { status: 404 });
@@ -131,8 +132,8 @@ describe("The paperclip in the app", () => {
     expect(picker).not.toHaveBeenCalled();
   });
 
-  it("after Accept, downloads the passed files as one ZIP from this app", async () => {
-    const fetchImpl = renderApp(PLUG_INFO);
+  async function acceptedApp(archive?: () => Promise<Response>) {
+    const fetchImpl = renderApp(PLUG_INFO, archive);
     const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
     await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(clip);
@@ -145,17 +146,61 @@ describe("The paperclip in the app", () => {
       });
     send({ type: "ready", contract: "5" });
     send({ type: "done", contract: "5", thread_id: "t1", handle: "h".repeat(32) });
-    const button = await screen.findByRole("button", { name: "Download passed files" });
+    const button = (await screen.findByRole("button", { name: "Download passed files" })) as HTMLButtonElement;
     const saved: string[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
       saved.push(this.download);
     });
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:passed"), revokeObjectURL: vi.fn() }));
+    const archiveCalls = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/plug-attachments/archive"));
+    return { button, saved, archiveCalls };
+  }
+
+  it("asks once on a double click and holds the button until the ZIP is saved", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const pending = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const { button, saved, archiveCalls } = await acceptedApp(() => pending);
+    // two clicks in one batch: the second lands before React re-renders the button off
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await waitFor(() => expect(button.disabled).toBe(true));
+    fireEvent.click(button);
+    expect(archiveCalls()).toHaveLength(1);
+    await act(async () => {
+      answer(new Response(new Blob(["PK"]), { status: 200, headers: { "Content-Type": "application/zip" } }));
+    });
+    await waitFor(() => expect(saved).toEqual(["passed_files.zip"]));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(archiveCalls()).toHaveLength(1);
+  });
+
+  it("says why a download was refused and lets the researcher try again", async () => {
+    const TOO_MANY =
+      "PASSED_FILES_TOO_MANY: more files were chosen than one message may hold; remove some of them and download again";
+    const answers = [
+      new Response(JSON.stringify({ detail: TOO_MANY }), { status: 422, headers: { "Content-Type": "application/json" } }),
+      new Response(new Blob(["PK"]), { status: 200, headers: { "Content-Type": "application/zip" } }),
+    ];
+    const { button, saved, archiveCalls } = await acceptedApp(async () => answers.shift() as Response);
+    fireEvent.click(button);
+    expect(await screen.findByText(`422: ${TOO_MANY}`)).toBeTruthy();
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(saved).toEqual([]);
     fireEvent.click(button);
     await waitFor(() => expect(saved).toEqual(["passed_files.zip"]));
-    const asked = fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/plug-attachments/archive"));
-    expect(asked).toHaveLength(1);
-    const init = asked[0][1] as RequestInit;
+    expect(archiveCalls()).toHaveLength(2);
+  });
+
+  it("after Accept, downloads the passed files as one ZIP from this app", async () => {
+    const { button, saved, archiveCalls } = await acceptedApp();
+    fireEvent.click(button);
+    await waitFor(() => expect(saved).toEqual(["passed_files.zip"]));
+    expect(archiveCalls()).toHaveLength(1);
+    const init = archiveCalls()[0][1] as RequestInit;
     expect(init.method).toBe("POST");
     expect(JSON.parse(String(init.body))).toEqual({ attachment_ids: PASSED.map((a) => a.id) });
   });

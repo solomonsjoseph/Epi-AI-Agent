@@ -200,6 +200,9 @@ export default function App({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResuming, setIsResuming] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  // the passed-files download in flight: the ref answers at once, the state disables the button
+  const downloadingPassedRef = useRef(false);
+  const [isDownloadingPassed, setIsDownloadingPassed] = useState(false);
   const [stagedAttachments, setStagedAttachments] = useState<
     AttachmentManifestSummary[]
   >([]);
@@ -986,9 +989,12 @@ export default function App({
   // saved under a fixed name; the files are the ones this app holds and will send.
   async function downloadPassedFiles() {
     const passed = stagedAttachments.filter((attachment) => attachment.deidentified);
-    if (!threadId || !passed.length) {
+    // the ref, set before the first await, holds back a second click before the button re-renders off
+    if (!threadId || !passed.length || downloadingPassedRef.current) {
       return;
     }
+    downloadingPassedRef.current = true;
+    setIsDownloadingPassed(true);
     try {
       const blob = await apiClient.downloadPassedFiles(
         threadId,
@@ -1003,6 +1009,9 @@ export default function App({
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (downloadError) {
       setError(errorMessage(downloadError));
+    } finally {
+      downloadingPassedRef.current = false;
+      setIsDownloadingPassed(false);
     }
   }
 
@@ -1601,6 +1610,7 @@ export default function App({
               isUploading={isUploadingAttachments}
               onDismissError={dismissAttachmentError}
               onDownloadPassed={() => void downloadPassedFiles()}
+              downloadingPassed={isDownloadingPassed}
               onFilesSelected={selectAttachments}
               onRemove={removeStagedAttachment}
               staged={stagedAttachments}

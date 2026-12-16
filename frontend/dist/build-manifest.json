@@ -1,14 +1,14 @@
 {
-  "built_at": "2026-12-16T10:31:50.488168+00:00",
+  "built_at": "2026-12-16T11:11:21.868106+00:00",
   "source_sha256": {
     "frontend/index.html": "89f2b276eb183f4ebfe35982a0cac2d863da771436560c61d977e282ee15b07a",
     "frontend/package-lock.json": "a14f127c2e852575ffd49c7e3c4c5e342da58af5f92b45622f0963064b0ad1d5",
     "frontend/package.json": "8ec81f3994220f49d6db19c6986d837edb48450a6efa69d53da28b113e67b3f8",
     "frontend/src/AgentActivityTimeline.tsx": "bf11e9be781b4074a276b145e6c3e33130e8014cc0aee5442f63f2b7b1c28427",
     "frontend/src/AnalysisResultReview.tsx": "ab396bb240808398d9804fc70d30bb12591d67c2fdea756e29d740d4b56252ba",
-    "frontend/src/App.tsx": "d7a58fe98e997ea7ccb7287adcfe4244d2b399b16f26c544c4d036b1960e24c3",
+    "frontend/src/App.tsx": "28b703ca7aad820457d75c167b1ee8d3ba8a06c843f4a3341771693023255164",
     "frontend/src/AppShell.tsx": "08b013bdc959a1da6aa29d3d7d95fa192d48aac342a33d5b024ec790f7479d17",
-    "frontend/src/AttachmentComposer.tsx": "21e9084a90ea7428550dc614b42baae6ec587d02e35bc8b9b3d188ff190aed92",
+    "frontend/src/AttachmentComposer.tsx": "2b72af6c25574c14f623aed3caa819ff061f79c3c182ef7637ff15cab904126d",
     "frontend/src/AuthenticatedArtifact.tsx": "856cda138dda75661e9a949de6947a77e332650b620368fd1e1f297908a66076",
     "frontend/src/Clarification.tsx": "8b576fda7cb83fd3cb22140f272d813dcd2fe84b6822ecf99371f57101923fe6",
     "frontend/src/ClarificationTrace.tsx": "1fb2da81b39225e149791067d44be84c7afaee05744f850673f1b02440336770",
