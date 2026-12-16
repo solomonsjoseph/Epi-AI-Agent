@@ -1672,7 +1672,7 @@ export default function App({
                   )}
                 </>
               }
-              disabled={isComposerDisabled || hasNoModel}
+              disabled={isComposerDisabled}
               errors={attachmentErrors}
               isUploading={isUploadingAttachments}
               onDismissError={dismissAttachmentError}
@@ -1686,7 +1686,9 @@ export default function App({
               checkerOff={
                 uploadPlugChecked && uploadPlug === null && !uploadPlugMissing
               }
-              attachDisabled={!uploadPlugChecked || uploadPlugMissing}
+              // No model: attaching (which creates a conversation) stays off, but files
+              // already staged can still be downloaded, removed or have errors dismissed.
+              attachDisabled={!uploadPlugChecked || uploadPlugMissing || hasNoModel}
               checkerUnknown={uploadPlugCheckFailed}
               checkerRequired={uploadPlugMissing}
             />
