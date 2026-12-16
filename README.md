@@ -154,7 +154,9 @@ With no URL and the setting off, the app behaves as before and shows a
   (`POST /api/threads/{id}/plug-attachments/archive`, the chips' ids in the
   body). Only this conversation's staged files from the checker can be in it;
   any other id, a sent file, a name that is not a plain file name or two files
-  with the same name fail the whole download. The original upload is never in
+  with the same name fail the whole download. More files or more bytes than one
+  message may hold answer 422 (`PASSED_FILES_TOO_MANY`, `PASSED_FILES_TOO_LARGE`),
+  checked on the stored sizes before any file is read. The original upload is never in
   it: the checker keeps that, this app never receives it.
 - In the checker's page the uploader reviews the per-column plan, chooses Safe
   Harbor or Expert Determination and answers Keep or Remove for any column the

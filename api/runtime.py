@@ -2472,22 +2472,30 @@ class ReportAgentApiRuntime:
         self._thread(identity, thread_id)
         scope = self._attachment_scope(identity, thread_id)
         store = self.attachment_store
-        files: list[tuple[str, bytes]] = []
+        # every check runs on the manifests first; no file is read until all of them pass
+        chosen: list[tuple[str, str]] = []
         data_tables = 0
+        total_bytes = 0
         for attachment_id in attachment_ids:
             manifest = store.require(scope, attachment_id)
             if manifest.get("deidentified") is not True or manifest.get("status") != "staged":
                 raise KeyError(attachment_id)
             name = manifest.get("filename")
-            if not _plain_file_name(name):
-                raise AttachmentError("ATTACHMENT_CORRUPTED", "a staged file name is not a plain file name")
-            files.append((name, store.read_bytes(scope, attachment_id)))
+            size = manifest.get("byte_size")
+            if not _plain_file_name(name) or not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                raise AttachmentError("ATTACHMENT_CORRUPTED", "a staged file has no plain file name or no byte size")
+            chosen.append((attachment_id, name))
             data_tables += isinstance(manifest.get("deidentification"), dict)
-        # the counts one message of these files may hold: data tables and the other checker files
-        if file_count_problem(0, data_tables, len(files) - data_tables, limits) is not None:
+            total_bytes += size
+        # the counts and the bytes one message of these files may hold
+        if file_count_problem(0, data_tables, len(chosen) - data_tables, limits) is not None:
             raise AttachmentError("TOO_MANY_FILES", "more files were chosen than one message may hold")
-        if len({name.casefold() for name, _content in files}) != len(files):
+        if total_bytes > limits.max_message_bytes:
+            raise AttachmentError("MESSAGE_ATTACHMENTS_TOO_LARGE", "the chosen files are larger than one message may hold")
+        if len({name.casefold() for _id, name in chosen}) != len(chosen):
             raise AttachmentError("NAME_CLASH", "two of the chosen files have the same name")
+        # read through the integrity check: the size and sha256 must equal the manifest's
+        files = [(name, store.read_bytes(scope, attachment_id)) for attachment_id, name in chosen]
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as bundle:
             for name, content in files:

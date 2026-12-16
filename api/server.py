@@ -587,6 +587,14 @@ def create_app(
                         "remove some of them and download again"
                     ),
                 ) from None
+            if exc.code == "MESSAGE_ATTACHMENTS_TOO_LARGE":
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "PASSED_FILES_TOO_LARGE: the chosen files are larger than one message may hold; "
+                        "remove some of them and download again"
+                    ),
+                ) from None
             if exc.code == "NAME_CLASH":
                 raise HTTPException(
                     status_code=409,

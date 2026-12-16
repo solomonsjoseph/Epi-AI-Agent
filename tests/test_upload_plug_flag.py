@@ -821,6 +821,28 @@ def test_passed_files_download_refuses_more_than_one_message_holds(tmp_path) -> 
     assert _passed(client, tables[:-1]).status_code == 200
 
 
+def test_passed_files_download_refuses_more_bytes_than_one_message_holds(tmp_path, monkeypatch) -> None:
+    import dataclasses
+
+    runtime, client, ids = _pulled(tmp_path)
+    store = runtime.attachment_store
+    total = sum(len(content) for _path, _mime, content in PLUG_MEMBERS)
+    reads: list[str] = []
+    real_read = store.read_bytes
+    monkeypatch.setattr(store, "read_bytes", lambda scope, attachment_id: reads.append(attachment_id) or real_read(scope, attachment_id))
+    store.limits = dataclasses.replace(store.limits, max_message_bytes=total - 1)
+    response = _passed(client, ids)
+    assert response.status_code == 422, response.status_code
+    assert response.json()["detail"] == (
+        "PASSED_FILES_TOO_LARGE: the chosen files are larger than one message may hold; "
+        "remove some of them and download again"
+    )
+    assert reads == []  # the sizes come from the manifests: no file is read before the caps are checked
+    store.limits = dataclasses.replace(store.limits, max_message_bytes=total)
+    assert _passed(client, ids).status_code == 200
+    assert reads == ids
+
+
 def test_passed_files_download_refuses_what_did_not_pass_or_is_not_staged_here(tmp_path) -> None:
     from api.auth import AuthenticatedUser, RequestIdentity
 
