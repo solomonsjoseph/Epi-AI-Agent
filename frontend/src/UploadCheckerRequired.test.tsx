@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AppForTesting } from "./App";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AttachmentComposer from "./AttachmentComposer";
@@ -81,15 +81,24 @@ const PLUG_INFO = {
   caps: { max_files: 10, max_file_bytes: 1, max_total_bytes: 1, max_table_rows: 1, max_table_columns: 1, max_table_cells: 1 },
 };
 
+const PASSED = [
+  { id: "attachment-" + "a".repeat(32), filename: "visits.csv", kind: "tabular", mime: "text/csv", byte_size: 9, status: "staged", deidentified: true },
+  { id: "attachment-" + "b".repeat(32), filename: "Data Dictionary.txt", kind: "document", mime: "text/plain", byte_size: 9, status: "staged", deidentified: true },
+];
+
 function renderApp(plug: unknown) {
   const json = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const path = new URL(String(input), "http://app.test").pathname;
     if (path === "/api/runtime/options") return json(OPTIONS);
     if (path === "/api/runtime") return json(SETTINGS);
     if (path === "/api/upload-plug") return json(plug);
     if (path === "/api/threads") return json({ thread_id: "t1" });
+    if (path === "/api/threads/t1/plug-attachments") return json({ attachments: PASSED, errors: [] });
+    if (path === "/api/threads/t1/plug-attachments/archive") {
+      return new Response(new Blob(["PK"]), { status: 200, headers: { "Content-Type": "application/zip" } });
+    }
     return new Response(JSON.stringify({ detail: "not stubbed" }), { status: 404 });
   });
   // the sidebar keeps its width in localStorage, which this test environment does not provide
@@ -120,6 +129,35 @@ describe("The paperclip in the app", () => {
       "http://127.0.0.1:8090/embed?thread_id=t1&contract=5",
     );
     expect(picker).not.toHaveBeenCalled();
+  });
+
+  it("after Accept, downloads the passed files as one ZIP from this app", async () => {
+    const fetchImpl = renderApp(PLUG_INFO);
+    const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
+    await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clip);
+    const frame = (await screen.findByRole("dialog")).querySelector("iframe") as HTMLIFrameElement;
+    const source = frame.contentWindow as Window;
+    vi.spyOn(source, "postMessage").mockImplementation(() => undefined);
+    const send = (data: unknown) =>
+      act(() => {
+        window.dispatchEvent(new MessageEvent("message", { data, origin: PLUG_INFO.origin, source }));
+      });
+    send({ type: "ready", contract: "5" });
+    send({ type: "done", contract: "5", thread_id: "t1", handle: "h".repeat(32) });
+    const button = await screen.findByRole("button", { name: "Download passed files" });
+    const saved: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    });
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: vi.fn(() => "blob:passed"), revokeObjectURL: vi.fn() }));
+    fireEvent.click(button);
+    await waitFor(() => expect(saved).toEqual(["passed_files.zip"]));
+    const asked = fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/plug-attachments/archive"));
+    expect(asked).toHaveLength(1);
+    const init = asked[0][1] as RequestInit;
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ attachment_ids: PASSED.map((a) => a.id) });
   });
 
   it("with no checker configured, opens the plain file picker and no window", async () => {

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import AttachmentComposer from "./AttachmentComposer";
 import MessageAttachment from "./MessageAttachment";
@@ -16,14 +16,19 @@ function staged(deidentified?: boolean): AttachmentManifestSummary {
   };
 }
 
-function renderComposer(attachment: AttachmentManifestSummary) {
+function renderComposer(
+  attachment: AttachmentManifestSummary,
+  onDownloadPassed?: () => void,
+  disabled = false,
+) {
   return render(
     <AttachmentComposer
       action={null}
-      disabled={false}
+      disabled={disabled}
       errors={[]}
       isUploading={false}
       onDismissError={vi.fn()}
+      onDownloadPassed={onDownloadPassed}
       onFilesSelected={vi.fn()}
       onRemove={vi.fn(async () => undefined)}
       staged={[attachment]}
@@ -63,6 +68,27 @@ describe("Passed upload checker badge", () => {
     const badge = screen.getByText("Passed upload checker");
     expect(badge.className).toContain("upload-checker-badge");
     expect(badge.getAttribute("title")).toContain("can miss some identifiers");
+  });
+
+  it("comes with one Download passed files button for the files from the upload checker", () => {
+    const onDownloadPassed = vi.fn();
+    renderComposer(staged(true), onDownloadPassed);
+    const button = screen.getByRole("button", { name: "Download passed files" });
+    expect(button.getAttribute("title")).toContain("as one ZIP");
+    fireEvent.click(button);
+    expect(onDownloadPassed).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no download for plain uploads, without a handler, or while the app is busy", () => {
+    const { unmount } = renderComposer(staged(false), vi.fn());
+    expect(screen.queryByRole("button", { name: "Download passed files" })).toBeNull();
+    unmount();
+    renderComposer(staged(true)).unmount();
+    expect(screen.queryByRole("button", { name: "Download passed files" })).toBeNull();
+    renderComposer(staged(true), vi.fn(), true);
+    expect(
+      (screen.getByRole("button", { name: "Download passed files" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 
   it("does not show on a composer chip for a plain upload", () => {

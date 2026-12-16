@@ -1480,6 +1480,14 @@ select {
   font-size: 12px;
 }
 
+.message-form .attachment-download-passed {
+  justify-self: start;
+  border-color: #d0d7de;
+  background: #ffffff;
+  padding: 5px 10px;
+  color: #24292f;
+}
+
 .message-form .attachment-composer-chip button {
   grid-column: 2;
   grid-row: 1 / span 2;

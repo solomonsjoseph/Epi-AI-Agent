@@ -982,6 +982,30 @@ export default function App({
     }
   }
 
+  // One ZIP of the staged files that passed the upload checker, fetched on the click (never ahead),
+  // saved under a fixed name; the files are the ones this app holds and will send.
+  async function downloadPassedFiles() {
+    const passed = stagedAttachments.filter((attachment) => attachment.deidentified);
+    if (!threadId || !passed.length) {
+      return;
+    }
+    try {
+      const blob = await apiClient.downloadPassedFiles(
+        threadId,
+        passed.map((attachment) => attachment.id),
+      );
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.download = "passed_files.zip";
+      anchor.href = url;
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (downloadError) {
+      setError(errorMessage(downloadError));
+    }
+  }
+
   function dismissAttachmentError(index: number) {
     setAttachmentErrors((current) =>
       current.filter((_uploadError, currentIndex) => currentIndex !== index),
@@ -1576,6 +1600,7 @@ export default function App({
               errors={attachmentErrors}
               isUploading={isUploadingAttachments}
               onDismissError={dismissAttachmentError}
+              onDownloadPassed={() => void downloadPassedFiles()}
               onFilesSelected={selectAttachments}
               onRemove={removeStagedAttachment}
               staged={stagedAttachments}

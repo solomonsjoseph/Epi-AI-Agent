@@ -277,6 +277,23 @@ export async function stagePlugAttachments(
   return parseJsonResponse<AttachmentUploadResult>(response);
 }
 
+// The staged files that passed the upload checker, as one ZIP (ids in the body, never in the URL).
+export async function downloadPassedFiles(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  threadId: string,
+  attachmentIds: string[],
+): Promise<Blob> {
+  const response = await fetchImpl(
+    apiUrl(apiBase, `/api/threads/${pathParam(threadId)}/plug-attachments/archive`),
+    jsonPostInit({ attachment_ids: attachmentIds }),
+  );
+  if (!response.ok) {
+    throw new ApiError(response.status, await responseDetail(response));
+  }
+  return response.blob();
+}
+
 export async function discardStagedAttachment(
   fetchImpl: FetchImpl = fetch,
   apiBase = "",
@@ -547,6 +564,9 @@ export function createApiClient({
     },
     stagePlugAttachments(threadId: string, handle: string) {
       return stagePlugAttachments(localFetch, apiBase, threadId, handle);
+    },
+    downloadPassedFiles(threadId: string, attachmentIds: string[]) {
+      return downloadPassedFiles(localFetch, apiBase, threadId, attachmentIds);
     },
     discardStagedAttachment(threadId: string, attachmentId: string) {
       return discardStagedAttachment(

@@ -21,6 +21,8 @@ interface Props {
   checkerUnknown?: boolean;
   // The app requires an upload checker and none is configured; attaching stays off.
   checkerRequired?: boolean;
+  // Set when the app can download the staged files that passed the upload checker as one ZIP.
+  onDownloadPassed?: () => void;
   onFilesSelected(files: File[]): void;
   onDismissError(index: number): void;
   onRemove(attachmentId: string): Promise<void>;
@@ -50,6 +52,7 @@ export default function AttachmentComposer({
   attachDisabled = false,
   checkerUnknown = false,
   checkerRequired = false,
+  onDownloadPassed,
   onFilesSelected,
   onDismissError,
   onRemove,
@@ -112,6 +115,17 @@ export default function AttachmentComposer({
             </li>
           ))}
         </ul>
+      ) : null}
+      {onDownloadPassed && staged.some((attachment) => attachment.deidentified) ? (
+        <button
+          className="attachment-download-passed"
+          disabled={disabled}
+          onClick={onDownloadPassed}
+          title="Saves the files that passed the upload checker, as this app holds them, as one ZIP."
+          type="button"
+        >
+          Download passed files
+        </button>
       ) : null}
       {errors.length ? (
         <ul className="attachment-composer-errors" role="alert">
