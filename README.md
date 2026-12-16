@@ -123,8 +123,11 @@ With no URL and the setting off, the app behaves as before and shows a
   stores or attaches the ZIP itself, and does not learn its name: the
   checker's errors are listed under "Study ZIP".
 - A refused or failed check stays in the window: the page lists the problems
-  and lets the researcher pick another ZIP. Only Accept and send, Cancel or an
-  error from the page (a contract or limits fault) close it.
+  and lets the researcher pick another ZIP. The window closes only on Accept
+  and send, on Cancel (the page's or the modal's), when the page sends
+  `PLUG_REJECTED` (a wrong thread or invalid limits) or speaks another contract
+  version, or when it does not say `ready` within 20 seconds
+  (`PLUG_UNREACHABLE`).
 - When the plug releases the cleaned study ZIP, the browser gets only an opaque
   handle. The app pulls the ZIP from the plug server to server, opens it in
   memory (the ZIP itself is never written to disk or logged), checks it against
@@ -157,8 +160,8 @@ both ways):
 - The app loads `{origin}/embed?thread_id={id}&contract=5`.
 - Plug to app: `{type: "ready"}`, `{type: "done", thread_id, handle}`,
   `{type: "cancel"}`, `{type: "error", code}`; every message carries
-  `contract: "5"`. Codes are `[A-Z_]` only; anything else becomes
-  `PLUG_REJECTED`. An `error` on another contract version, and a
+  `contract: "5"`. The page sends `error` only as `PLUG_REJECTED`; codes are
+  `[A-Z_]` only, and anything else becomes `PLUG_REJECTED`. An `error` on another contract version, and a
   `CONTRACT_MISMATCH` the app server gets when it pulls the files, show the
   same contract-mismatch message.
 - App to plug, once, after `ready`: `{type: "caps", contract, thread_id, caps}`.
