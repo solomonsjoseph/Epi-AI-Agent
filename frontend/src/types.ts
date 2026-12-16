@@ -463,9 +463,10 @@ export interface ApiThreadState {
   embedding_startup_status: EmbeddingStartupStatus;
 }
 
-// Where the value in use comes from: this app's .env ("saved"), or the shell
-// or config/app.env ("environment", read-only here).
-export type KeySource = "saved" | "environment" | "not_set";
+// Where the value in use comes from, in store-neutral words: this app's key
+// store ("app store"), the shell or the shared config file ("environment",
+// read-only here), or nowhere ("none").
+export type KeySource = "app store" | "environment" | "none";
 export type ProviderState = "working" | "not_working" | "not_set";
 export type KeyProvider = "openai" | "anthropic" | "openrouter";
 

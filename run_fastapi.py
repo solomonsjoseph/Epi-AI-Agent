@@ -20,7 +20,6 @@ from utils.env_loader import (
     load_app_environment,
     persist_local_env_values,
     remove_local_env_values,
-    remove_saved_env_values,
 )
 from utils.model_availability import (
     ModelAvailability,
@@ -43,6 +42,8 @@ from utils.model_runtime_profiles import (
 )
 from utils.provider_setup import (
     COMPATIBLE_ENDPOINTS_HINT,
+    DotenvKeyStore,
+    KeyStore,
     OPENROUTER_MODELS_HINT,
     ProviderSetupError,
     compatible_endpoint_options,
@@ -164,11 +165,10 @@ def _verify_endpoint(
 def _prompt_verified_builtin_key(
     endpoint: ProviderEndpoint,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
     getpass_fn: Callable[[str], str],
     verifier: Callable[..., None],
-    persist: Callable[[str | Path, dict[str, str]], None],
     output_fn: Callable[[str], None],
 ) -> bool:
     label = _provider_label(endpoint.provider)
@@ -190,10 +190,9 @@ def _prompt_verified_builtin_key(
             verify_and_save_provider_key(
                 endpoint.provider,
                 candidate,
-                project_root=project_root,
+                store=store,
                 environ=environ,
                 verifier=verifier,
-                persist=persist,
                 base_url=endpoint.base_url,
                 api_key_env=endpoint.api_key_env,
             )
@@ -206,16 +205,14 @@ def _prompt_verified_builtin_key(
 
 def _configure_provider_menu(
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
     input_fn: Callable[[str], str],
     getpass_fn: Callable[[str], str],
     verifier: Callable[..., None],
-    persist: Callable[[str | Path, dict[str, str]], None],
     output_fn: Callable[[str], None],
     force: bool,
     bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
-    remove: Callable[[str | Path, set[str]], None] = remove_saved_env_values,
 ) -> bool:
     """Run the terminal provider menu; return True to finish setup in the browser."""
     offer_web_setup = not force and web_setup_available(environ)
@@ -278,10 +275,9 @@ def _configure_provider_menu(
                 verify_and_save_bedrock(
                     candidate,
                     region,
-                    project_root=project_root,
+                    store=store,
                     environ=environ,
                     discoverer=bedrock_discoverer,
-                    persist=persist,
                 )
             except ProviderSetupError as error:
                 output_fn(f"Amazon Bedrock setup failed: {error}")
@@ -292,7 +288,7 @@ def _configure_provider_menu(
             return False
         if force and selection == "10":
             try:
-                remove_bedrock(project_root=project_root, environ=environ)
+                remove_bedrock(store=store, environ=environ)
             except ProviderSetupError as error:
                 output_fn(f"Amazon Bedrock removal failed: {error}")
                 continue
@@ -309,11 +305,10 @@ def _configure_provider_menu(
                 configured_any = (
                     _prompt_verified_builtin_key(
                         _builtin_endpoint(provider),
-                        project_root=project_root,
+                        store=store,
                         environ=environ,
                         getpass_fn=getpass_fn,
                         verifier=verifier,
-                        persist=persist,
                         output_fn=output_fn,
                     )
                     or configured_any
@@ -359,9 +354,8 @@ def _configure_provider_menu(
                 try:
                     enable_compatible_endpoint(
                         selected_endpoint,
-                        project_root=project_root,
+                        store=store,
                         environ=environ,
-                        persist=persist,
                     )
                 except ProviderSetupError as error:
                     output_fn(f"Compatible endpoint setup failed: {error}")
@@ -374,9 +368,8 @@ def _configure_provider_menu(
             try:
                 remove_provider_key(
                     provider,
-                    project_root=project_root,
+                    store=store,
                     environ=environ,
-                    remove=remove,
                 )
             except ProviderSetupError as error:
                 output_fn(f"{_provider_label(provider)} removal failed: {error}")
@@ -406,6 +399,8 @@ def configure_and_verify_providers(
     instead of failing when the user chose web setup or a saved Bedrock key
     no longer verifies, so the browser key screen can fix it.
     """
+    # Provider keys and the endpoint choice are read and written only here.
+    store = DotenvKeyStore(project_root, persist=persist)
     remove_local_env_values(project_root, _DEPRECATED_LOCAL_ENV_KEYS)
     for key in _DEPRECATED_LOCAL_ENV_KEYS - {"REPORT_AGENT_CHECKPOINT_DB_PATH"}:
         environ.pop(key, None)
@@ -421,12 +416,11 @@ def configure_and_verify_providers(
     bedrock_failed = False
     if force or not (has_builtin or has_selected_custom):
         chose_web_setup = _configure_provider_menu(
-            project_root=project_root,
+            store=store,
             environ=environ,
             input_fn=input_fn,
             getpass_fn=getpass_fn,
             verifier=verifier,
-            persist=persist,
             output_fn=output_fn,
             force=force,
             bedrock_discoverer=bedrock_discoverer,
@@ -516,11 +510,10 @@ def configure_and_verify_providers(
                 continue
             if _prompt_verified_builtin_key(
                 endpoint,
-                project_root=project_root,
+                store=store,
                 environ=environ,
                 getpass_fn=getpass_fn,
                 verifier=verifier,
-                persist=persist,
                 output_fn=output_fn,
             ):
                 verified.add(endpoint)
@@ -601,7 +594,7 @@ def ensure_active_provider_credential(
             continue
 
         environ["OPENAI_API_KEY"] = entered_key
-        persist(project_root, {"OPENAI_API_KEY": entered_key})
+        DotenvKeyStore(project_root, persist=persist).set({"OPENAI_API_KEY": entered_key})
         output_fn("OpenAI API key verified and saved to .env.")
         return
 

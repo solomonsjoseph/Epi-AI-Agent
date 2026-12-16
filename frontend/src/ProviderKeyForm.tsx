@@ -255,8 +255,8 @@ export default function ProviderKeyForm({ provider, status, onSave, onChanged }:
         </div>
         <p className="provider-key-hint" id={keyHintId}>
           {isBedrock
-            ? `Paste the whole key. Long short-term keys work here (up to ${BEDROCK_KEY_MAX_LENGTH} characters). The key is checked by listing models, then saved to this project's .env file.`
-            : `Paste the whole key. The key is checked with ${label}, then saved to this project's .env file.`}
+            ? `Paste the whole key. Long short-term keys work here (up to ${BEDROCK_KEY_MAX_LENGTH} characters). The key is checked by listing models, then saved in this app.`
+            : `Paste the whole key. The key is checked with ${label}, then saved in this app.`}
         </p>
         {fieldErrors.api_key ? (
           <p className="provider-key-error" id={keyErrorId}>

@@ -5,7 +5,13 @@ these functions, so validation, verification and persistence cannot drift
 apart. They cover the OpenAI, Anthropic and OpenRouter keys, the Amazon
 Bedrock key and region, and the choice of a registered compatible endpoint.
 
+Every read, write, removal and source lookup of a stored key goes through one
+KeyStore. The project .env (owner-only, mode 600) is the only backend today;
+another backend, such as the OS keychain, is one more KeyStore subclass.
+
 A key is a secret: no message, exception or log line built here contains it.
+Each save, replace and remove logs one line naming the provider and the
+action only.
 Every error message is a fixed string chosen by error code; text that comes
 back from a provider check is never reused. While a key is being verified,
 DEBUG logging from the HTTP client libraries is held at INFO, because some of
@@ -13,7 +19,8 @@ them log request headers (the key travels as a bearer token) at DEBUG.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Collection, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import logging
@@ -131,7 +138,10 @@ _KEY_CHECK_MESSAGES = {
 }
 _KEY_CHECK_FALLBACK = "{label} could not check the key. Check the key and the network, then retry."
 
-KeySource = Literal["saved", "environment", "not_set"]
+# Where the value in use comes from, in store-neutral words: "app store" (held
+# by this app's KeyStore, so the app may replace or remove it), "environment"
+# (the shell or the shared config/app.env, read-only here), or "none".
+KeySource = Literal["app store", "environment", "none"]
 
 PersistFn = Callable[[str | Path, dict[str, str]], None]
 RemoveFn = Callable[[str | Path, set[str]], None]
@@ -139,6 +149,85 @@ RemoveFn = Callable[[str | Path, set[str]], None]
 CredentialVerifier = Callable[..., None]
 # discover_openai_compatible_models' shape: (key, *, base_url=...).
 CompatibleDiscoverer = Callable[..., Sequence[object]]
+
+
+class KeyStore(ABC):
+    """Where this app keeps the keys and settings it manages.
+
+    ``set`` and ``remove`` raise OSError or ValueError when the backend cannot
+    be written; ``get`` raises them when it cannot be read. Callers turn those
+    into SAVE_FAILED; no error text from a backend is shown to the user.
+    """
+
+    @abstractmethod
+    def get(self, name: str) -> str | None:
+        """The stored value of ``name``, normalized, or None when not stored."""
+
+    @abstractmethod
+    def set(self, values: Mapping[str, str]) -> None:
+        """Store every value at once, replacing any old value of each name."""
+
+    @abstractmethod
+    def remove(self, names: Collection[str]) -> None:
+        """Forget every name, so no stored value of it comes back at startup."""
+
+    def source(self, environ: Mapping[str, str], names: Sequence[str]) -> KeySource:
+        """Say where the value in use for the first set name in ``names`` comes from.
+
+        "app store" means this store holds that exact value, so this app may
+        replace or remove it. "environment" means it comes from somewhere the
+        app does not manage (the shell, which wins at startup, or the shared
+        config/app.env). A store that cannot be read counts as "app store": the
+        save or remove then reports the real error.
+        """
+        name, value = next(
+            (
+                (candidate, normalized)
+                for candidate in names
+                if (normalized := normalize_secret_input(str(environ.get(candidate, "") or "")))
+            ),
+            ("", ""),
+        )
+        if not value:
+            return "none"
+        try:
+            stored = self.get(name)
+        except (OSError, ValueError):
+            return "app store"
+        return "app store" if stored == value else "environment"
+
+
+class DotenvKeyStore(KeyStore):
+    """The project .env file, rewritten atomically and owner-only (mode 600).
+
+    ``remove`` also cleans the shared config/app.env, the other file read at
+    startup, so a removed key cannot come back after a restart. ``persist``
+    and ``remove_values`` are the file writers, replaceable in tests.
+    """
+
+    def __init__(
+        self,
+        project_root: str | Path,
+        *,
+        persist: PersistFn = persist_local_env_values,
+        remove_values: RemoveFn = remove_saved_env_values,
+    ) -> None:
+        self._project_root = project_root
+        self._persist = persist
+        self._remove_values = remove_values
+
+    def get(self, name: str) -> str | None:
+        path = local_env_path_for_project(self._project_root)
+        if not path.is_file():
+            return None
+        value = normalize_secret_input(str(dotenv_values(path).get(name) or ""))
+        return value or None
+
+    def set(self, values: Mapping[str, str]) -> None:
+        self._persist(self._project_root, dict(values))
+
+    def remove(self, names: Collection[str]) -> None:
+        self._remove_values(self._project_root, set(names))
 
 
 class ProviderSetupError(ValueError):
@@ -285,31 +374,41 @@ def _prepare_or_fail(
         raise ProviderSetupError("NO_USABLE_MODEL", no_default_message) from None
 
 
-def _persist_or_fail(persist: PersistFn, project_root: str | Path, values: dict[str, str], label: str) -> None:
+def _is_stored(store: KeyStore, name: str) -> bool:
     try:
-        persist(project_root, values)
+        return store.get(name) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def _store_or_fail(store: KeyStore, values: dict[str, str], label: str) -> None:
+    try:
+        store.set(values)
     except (OSError, ValueError) as error:
-        # ValueError covers a .env that is not UTF-8 (UnicodeDecodeError).
-        _LOGGER.warning("Saving the %s setting to .env failed (%s)", label, type(error).__name__)
+        # ValueError covers a stored file that is not UTF-8 (UnicodeDecodeError).
+        _LOGGER.warning("Storing the %s setting failed (%s)", label, type(error).__name__)
         raise ProviderSetupError(
             "SAVE_FAILED",
-            f"The {label} key was verified but could not be saved to the project .env file."
+            f"The {label} key was verified but could not be saved in this app."
             if label != "Compatible endpoint"
-            else "The endpoint choice could not be saved to the project .env file.",
+            else "The endpoint choice could not be saved in this app.",
         ) from None
 
 
-def _remove_or_fail(remove: RemoveFn, project_root: str | Path, names: set[str], what: str) -> None:
+def _unstore_or_fail(store: KeyStore, names: set[str], what: str) -> None:
     try:
-        remove(project_root, names)
+        store.remove(names)
     except (OSError, ValueError) as error:
-        # ValueError covers a .env that is not UTF-8 (UnicodeDecodeError).
-        _LOGGER.warning("Removing the %s from the project files failed (%s)", what, type(error).__name__)
+        _LOGGER.warning("Removing the %s from the app store failed (%s)", what, type(error).__name__)
         raise ProviderSetupError(
             "SAVE_FAILED",
-            f"The {what} could not be removed from the project .env or config/app.env file, "
-            "so it is still saved and in use.",
+            f"The {what} could not be removed from this app, so it is still saved and in use.",
         ) from None
+
+
+def _log_key_change(label: str, action: str) -> None:
+    """One line per change: provider and action only, never key text."""
+    _LOGGER.info("%s key %s.", label, action)
 
 
 def default_bedrock_discoverer(environ: Mapping[str, str]) -> Mapping[str, ModelRuntimeProfile]:
@@ -322,13 +421,12 @@ def verify_and_save_bedrock(
     api_key: object,
     region: object,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
     discoverer: Callable[[Mapping[str, str]], Mapping[str, ModelRuntimeProfile]] | None = None,
-    persist: PersistFn = persist_local_env_values,
     prepare: Callable[[Mapping[str, str], Mapping[str, ModelRuntimeProfile]], Any] | None = None,
 ) -> BedrockSetupResult:
-    """Validate, verify by listing models, then save to .env and ``environ``.
+    """Validate, verify by listing models, then save to ``store`` and ``environ``.
 
     Nothing is saved unless discovery finds at least one supported model and
     ``prepare`` (when given) accepts the result. ``prepare`` receives the
@@ -356,26 +454,27 @@ def verify_and_save_bedrock(
         "in this region, so no default model can be chosen. Choose another region, "
         "or register a model in config/custom_models.json.",
     )
-    _persist_or_fail(persist, project_root, values, "Amazon Bedrock")
+    replacing = _is_stored(store, BEDROCK_KEY_ENV)
+    _store_or_fail(store, values, "Amazon Bedrock")
     environ.update(values)
+    _log_key_change("Amazon Bedrock", "replaced" if replacing else "saved")
     return BedrockSetupResult(region=clean_region, profiles=profiles, prepared=prepared)
 
 
 def remove_bedrock(
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
-    remove: RemoveFn = remove_saved_env_values,
 ) -> None:
-    """Forget the Bedrock key and region in the project files, then in this process.
+    """Forget the Bedrock key and region in the store, then in this process.
 
-    Both files the app loads at startup (config/app.env and .env) are cleaned,
-    so the key cannot come back after a restart. The files go first: if one
-    cannot be rewritten, the key stays in use and the caller sees SAVE_FAILED.
+    The store goes first: if it cannot be written, the key stays in use and
+    the caller sees SAVE_FAILED.
     """
-    _remove_or_fail(remove, project_root, set(BEDROCK_ENV_KEYS), "key")
+    _unstore_or_fail(store, set(BEDROCK_ENV_KEYS), "key")
     for name in BEDROCK_ENV_KEYS:
         environ.pop(name, None)
+    _log_key_change("Amazon Bedrock", "removed")
 
 
 def _key_provider_label(provider: object) -> str:
@@ -389,10 +488,9 @@ def verify_and_save_provider_key(
     provider: str,
     api_key: object,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
     verifier: CredentialVerifier | None = None,
-    persist: PersistFn = persist_local_env_values,
     prepare: Callable[[Mapping[str, str]], Any] | None = None,
     base_url: str | None = None,
     api_key_env: str | None = None,
@@ -432,57 +530,25 @@ def verify_and_save_provider_key(
         candidate,
         f"{label} offers no model that can be chosen by default here.",
     )
-    _persist_or_fail(persist, project_root, values, label)
+    replacing = any(_is_stored(store, name) for name in values)
+    _store_or_fail(store, values, label)
     environ.update(values)
+    _log_key_change(label, "replaced" if replacing else "saved")
     return KeySetupResult(provider=provider, prepared=prepared)
 
 
 def remove_provider_key(
     provider: str,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
-    remove: RemoveFn = remove_saved_env_values,
 ) -> None:
-    """Forget an OpenAI, Anthropic or OpenRouter key in the project files, then here.
-
-    Like remove_bedrock: config/app.env and .env are both cleaned, files first.
-    """
-    _key_provider_label(provider)
+    """Forget an OpenAI, Anthropic or OpenRouter key in the store, then here."""
+    label = _key_provider_label(provider)
     name = PROVIDER_API_KEY_ENVS[provider]
-    _remove_or_fail(remove, project_root, {name}, "key")
+    _unstore_or_fail(store, {name}, "key")
     environ.pop(name, None)
-
-
-def saved_key_source(
-    project_root: str | Path,
-    environ: Mapping[str, str],
-    names: Sequence[str],
-) -> KeySource:
-    """Say where the value in use for the first set name in ``names`` comes from.
-
-    "saved" means the project .env holds that exact value, so this app wrote
-    it (or could have) and may replace or remove it. "environment" means it
-    comes from somewhere the app does not manage: the shell, which wins over
-    .env at startup, or the shared config/app.env. A .env that cannot be read
-    counts as "saved": the save or remove then reports the real error.
-    """
-    name, value = next(
-        (
-            (candidate, normalized)
-            for candidate in names
-            if (normalized := normalize_secret_input(str(environ.get(candidate, "") or "")))
-        ),
-        ("", ""),
-    )
-    if not value:
-        return "not_set"
-    path = local_env_path_for_project(project_root)
-    try:
-        saved = dotenv_values(path) if path.is_file() else {}
-    except (OSError, ValueError):
-        return "saved"
-    return "saved" if normalize_secret_input(str(saved.get(name) or "")) == value else "environment"
+    _log_key_change(label, "removed")
 
 
 def compatible_endpoint_options(environ: Mapping[str, str]) -> dict[str, str]:
@@ -584,7 +650,7 @@ def verify_compatible_endpoint(
     if key_env and not key:
         raise ProviderSetupError(
             "ENDPOINT_KEY_MISSING",
-            f"This endpoint needs {key_env}. Set it in the project .env file, then retry.",
+            f"This endpoint needs {key_env}. Set it in the environment, then restart the app.",
         )
     try:
         with _transport_debug_logging_held_at_info():
@@ -614,9 +680,8 @@ def verify_compatible_endpoint(
 def enable_compatible_endpoint(
     endpoint_id: object,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
-    persist: PersistFn = persist_local_env_values,
     prepare: Callable[[Mapping[str, str]], Any] | None = None,
 ) -> Any:
     """Make ``endpoint_id`` the enabled compatible endpoint, as the terminal does.
@@ -634,18 +699,17 @@ def enable_compatible_endpoint(
         candidate,
         "The compatible endpoint offers no model that can be chosen by default.",
     )
-    _persist_or_fail(persist, project_root, values, "Compatible endpoint")
+    _store_or_fail(store, values, "Compatible endpoint")
     environ.update(values)
+    _LOGGER.info("Compatible endpoint enabled.")
     return prepared
 
 
 def disable_compatible_endpoint(
     endpoint_id: object,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
-    persist: PersistFn = persist_local_env_values,
-    remove: RemoveFn = remove_saved_env_values,
     prepare: Callable[[Mapping[str, str]], Any] | None = None,
 ) -> Any:
     """Stop using ``endpoint_id``; other enabled endpoints stay enabled."""
@@ -666,11 +730,12 @@ def disable_compatible_endpoint(
         "Disabling this endpoint would leave no model that can be chosen by default.",
     )
     if remaining:
-        _persist_or_fail(persist, project_root, {ENABLED_CUSTOM_ENDPOINTS_ENV: remaining}, "Compatible endpoint")
+        _store_or_fail(store, {ENABLED_CUSTOM_ENDPOINTS_ENV: remaining}, "Compatible endpoint")
         environ[ENABLED_CUSTOM_ENDPOINTS_ENV] = remaining
     else:
-        _remove_or_fail(remove, project_root, {ENABLED_CUSTOM_ENDPOINTS_ENV}, "endpoint choice")
+        _unstore_or_fail(store, {ENABLED_CUSTOM_ENDPOINTS_ENV}, "endpoint choice")
         environ.pop(ENABLED_CUSTOM_ENDPOINTS_ENV, None)
+    _LOGGER.info("Compatible endpoint disabled.")
     return prepared
 
 
@@ -699,7 +764,7 @@ def bedrock_key_status(environ: Mapping[str, str]) -> dict[str, Any]:
 
 
 def web_setup_available(environ: Mapping[str, str]) -> bool:
-    """The web key screen writes the project .env, so it runs only natively."""
+    """The web key screen writes the app's key store, so it runs only natively."""
     return str(environ.get("REPORT_AGENT_CONTAINER", "") or "").strip() != "1"
 
 
@@ -712,7 +777,9 @@ __all__ = [
     "KEY_PROVIDERS",
     "KEY_PROVIDER_LABELS",
     "KeySetupResult",
+    "DotenvKeyStore",
     "KeySource",
+    "KeyStore",
     "NO_MODELS_MESSAGE",
     "OPENROUTER_MODELS_HINT",
     "ProviderSetupError",
@@ -725,7 +792,6 @@ __all__ = [
     "provider_label",
     "remove_bedrock",
     "remove_provider_key",
-    "saved_key_source",
     "select_compatible_endpoint",
     "validate_api_key",
     "validate_bedrock_key",

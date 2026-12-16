@@ -6,7 +6,6 @@ from pathlib import Path
 import threading
 from typing import Any
 
-from utils.env_loader import persist_local_env_values, remove_saved_env_values
 from utils.model_availability import (
     ModelAvailability,
     ProviderEndpoint,
@@ -31,6 +30,8 @@ from utils.provider_setup import (
     OPENROUTER_MODELS_HINT,
     CompatibleDiscoverer,
     CredentialVerifier,
+    DotenvKeyStore,
+    KeyStore,
     ProviderSetupError,
     bedrock_key_status,
     compatible_endpoint_options,
@@ -39,7 +40,6 @@ from utils.provider_setup import (
     provider_label,
     remove_bedrock,
     remove_provider_key,
-    saved_key_source,
     verify_and_save_bedrock,
     verify_and_save_provider_key,
     verify_compatible_endpoint,
@@ -52,7 +52,7 @@ EXTRA_ORIGINS_ENV = "REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS"
 BedrockDiscoverer = Callable[[Mapping[str, str]], Mapping[str, ModelRuntimeProfile]]
 
 _READ_ONLY_MESSAGE = (
-    "This {label} setting comes from the environment (your shell or config/app.env), "
+    "This {label} setting comes from the environment (your shell or the shared config file), "
     "not from this app, so it can only be changed there."
 )
 
@@ -85,18 +85,16 @@ class ProviderSetupController:
         discoverer: BedrockDiscoverer | None = None,
         verifier: CredentialVerifier | None = None,
         compatible_discoverer: CompatibleDiscoverer | None = None,
-        persist: Callable[[str | Path, dict[str, str]], None] = persist_local_env_values,
-        remove: Callable[[str | Path, set[str]], None] = remove_saved_env_values,
+        store: KeyStore | None = None,
     ) -> None:
         self._availability = availability
         self._environ = environ
-        self._project_root = project_root
+        # Every key read, write, removal and source lookup goes through this.
+        self._store = store or DotenvKeyStore(project_root)
         self._apply = apply
         self._discoverer = discoverer
         self._verifier = verifier
         self._compatible_discoverer = compatible_discoverer
-        self._persist = persist
-        self._remove = remove
         self._lock = threading.Lock()
 
     @property
@@ -130,7 +128,7 @@ class ProviderSetupController:
         return "working" if working else "not_working"
 
     def _source(self, names: tuple[str, ...]) -> str:
-        return saved_key_source(self._project_root, self._environ, names)
+        return self._store.source(self._environ, names)
 
     def _compatible_status(self) -> dict[str, Any]:
         enabled = set(enabled_custom_endpoint_ids(self._environ))
@@ -208,7 +206,7 @@ class ProviderSetupController:
             raise ProviderSetupError("WEB_SETUP_UNAVAILABLE", _container_message(provider))
 
     def _require_app_managed(self, provider: str, names: tuple[str, ...]) -> None:
-        """Refuse to change a setting that comes from the shell or config/app.env."""
+        """Refuse to change a setting the store does not hold (shell or config/app.env)."""
         if self._source(names) == "environment":
             raise ProviderSetupError(
                 "KEY_READ_ONLY",
@@ -232,10 +230,9 @@ class ProviderSetupController:
             result = verify_and_save_bedrock(
                 api_key,
                 region,
-                project_root=self._project_root,
+                store=self._store,
                 environ=self._environ,
                 discoverer=self._discoverer,
-                persist=self._persist,
                 prepare=prepare,
             )
             self._install(result.prepared)
@@ -251,7 +248,7 @@ class ProviderSetupController:
                 if name not in BEDROCK_ENV_KEYS
             }
             updated = self._without_provider(without_bedrock, "bedrock", "the key")
-            remove_bedrock(project_root=self._project_root, environ=self._environ, remove=self._remove)
+            remove_bedrock(store=self._store, environ=self._environ)
             self._install(updated)
         return self.status()
 
@@ -295,10 +292,9 @@ class ProviderSetupController:
             result = verify_and_save_provider_key(
                 provider,
                 api_key,
-                project_root=self._project_root,
+                store=self._store,
                 environ=self._environ,
                 verifier=self._verifier,
-                persist=self._persist,
                 prepare=prepare,
             )
             self._install(result.prepared)
@@ -314,9 +310,8 @@ class ProviderSetupController:
             updated = self._without_provider(without_key, provider, "the key")
             remove_provider_key(
                 provider,
-                project_root=self._project_root,
+                store=self._store,
                 environ=self._environ,
-                remove=self._remove,
             )
             self._install(updated)
         return self.status()
@@ -336,9 +331,8 @@ class ProviderSetupController:
 
             updated = enable_compatible_endpoint(
                 endpoint_id,
-                project_root=self._project_root,
+                store=self._store,
                 environ=self._environ,
-                persist=self._persist,
                 prepare=prepare,
             )
             self._install(updated)
@@ -362,10 +356,8 @@ class ProviderSetupController:
 
             updated = disable_compatible_endpoint(
                 endpoint_id,
-                project_root=self._project_root,
+                store=self._store,
                 environ=self._environ,
-                persist=self._persist,
-                remove=self._remove,
                 prepare=prepare,
             )
             self._install(updated)

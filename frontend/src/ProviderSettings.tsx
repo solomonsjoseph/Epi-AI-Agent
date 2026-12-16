@@ -41,10 +41,10 @@ function rowStatus(status: ProviderStatus, provider: FormProvider) {
 }
 
 export function sourceText(source: KeySource, state: ProviderState): string {
-  if (source === "not_set") {
+  if (source === "none") {
     return "Not set";
   }
-  const where = source === "saved" ? "Saved in this app" : "Set in the environment, read-only";
+  const where = source === "app store" ? "Saved in this app" : "Set in the environment, read-only";
   return `${where}. ${state === "working" ? "Works." : "Did not work."}`;
 }
 
@@ -116,7 +116,7 @@ function KeyRow({
       {row.configured && row.hint ? <p className="provider-key-hint">{row.hint}</p> : null}
       {status.web_setup_available && row.source === "environment" ? (
         <p className="provider-key-hint">
-          Change it where it is set (your shell or config/app.env), then restart the app.
+          Change it where it is set (your shell or the shared config file), then restart the app.
         </p>
       ) : null}
       {canChange ? (
