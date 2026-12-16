@@ -184,8 +184,90 @@ beforeAll(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+// What the server sends for a refused key: the public code follows the text.
+const REFUSED_OPENAI = "OpenAI rejected the key. Check that you copied the whole key and that it is still active.";
+const REFUSED_OPENAI_WITH_CODE = `${REFUSED_OPENAI} Error: PROVIDER_AUTHENTICATION_FAILED`;
+
+function countErrorWords(text: string | null | undefined): number {
+  return (text ?? "").split("Error:").length - 1;
+}
+
+// One change made in the dialog: the requests it needs and how to make it.
+interface KeyChange {
+  name: string;
+  before: ProviderStatus;
+  // A fresh queue per test: the fake server consumes each response.
+  responses: () => Record<string, Array<Response | Promise<Response>>>;
+  act: () => void;
+  confirmation: string;
+}
+
+const OPENAI_IN_FILE: ProviderStatus = {
+  ...OPENAI_READY,
+  key_store: { kind: "keychain", message: "New keys are saved in your computer's keychain.", keychain_available: true },
+  providers: { ...SETUP.providers, openai: { configured: true, state: "working", source: "app store", stored_in: "file" } },
+};
+const OPENAI_IN_KEYCHAIN: ProviderStatus = {
+  ...OPENAI_IN_FILE,
+  providers: { ...OPENAI_IN_FILE.providers, openai: { ...OPENAI_IN_FILE.providers.openai, stored_in: "keychain" } },
+};
+
+const KEY_CHANGES: KeyChange[] = [
+  {
+    name: "save",
+    before: SETUP,
+    responses: () => ({ "POST /api/providers/openai": [json(200, OPENAI_IN_KEYCHAIN)] }),
+    act: () => {
+      openRow("OpenAI");
+      fireEvent.change(keyInput("OpenAI"), { target: { value: `sk-${CANARY}-${"a".repeat(60)}` } });
+      fireEvent.click(screen.getByRole("button", { name: "Check and save key" }));
+    },
+    confirmation: "OpenAI key saved in your computer's keychain.",
+  },
+  {
+    name: "save to the protected file",
+    before: SETUP,
+    responses: () => ({ "POST /api/providers/openai": [json(200, OPENAI_IN_FILE)] }),
+    act: () => {
+      openRow("OpenAI");
+      fireEvent.change(keyInput("OpenAI"), { target: { value: `sk-${CANARY}-${"a".repeat(60)}` } });
+      fireEvent.click(screen.getByRole("button", { name: "Check and save key" }));
+    },
+    confirmation: "OpenAI key saved in a protected file.",
+  },
+  {
+    name: "remove",
+    before: OPENAI_IN_KEYCHAIN,
+    responses: () => ({ "DELETE /api/providers/openai": [json(200, SETUP)] }),
+    act: () => {
+      fireEvent.click(within(row("OpenAI")).getByRole("button", { name: "Remove saved key" }));
+      fireEvent.click(screen.getByRole("button", { name: "Yes, remove the key" }));
+    },
+    confirmation: "OpenAI key removed.",
+  },
+  {
+    name: "move to keychain",
+    before: OPENAI_IN_FILE,
+    responses: () => ({ "POST /api/providers/openai/move-to-keychain": [json(200, OPENAI_IN_KEYCHAIN)] }),
+    act: () => {
+      fireEvent.click(within(row("OpenAI")).getByRole("button", { name: "Move to keychain" }));
+    },
+    confirmation: "OpenAI key moved to your computer's keychain.",
+  },
+];
+
+// Opens the dialog the way the status allows: the banner when no key works.
+async function openDialogFor(status: ProviderStatus) {
+  if (status.setup_required) {
+    await openKeyDialogFromBanner();
+  } else {
+    await openKeyDialog();
+  }
+}
 
 describe("provider key screen", () => {
   it("opens the chat with a banner when no provider is ready; its dialog lists every provider", async () => {
@@ -402,6 +484,123 @@ describe("provider key screen", () => {
 
     expect(await screen.findByRole(role)).toHaveTextContent(text);
     expect(document.body.textContent?.includes(CANARY)).toBe(false);
+  });
+
+  it.each(KEY_CHANGES.map((change) => [change.name, change] as const))(
+    "confirms a %s in a notice that outlives the dialog, with no key in it",
+    async (_name, change) => {
+      const { apiClient } = fakeServer({ "GET /api/providers/status": [json(200, change.before)], ...change.responses() });
+      renderGate(apiClient);
+      await openDialogFor(change.before);
+
+      change.act();
+
+      // The form's own progress line is a status too; wait for the notice.
+      const notice = await screen.findByText(change.confirmation);
+      expect(notice).toHaveAttribute("role", "status");
+      expect(notice.closest("[aria-live='polite']")).not.toBeNull();
+      await waitFor(() => expect(document.querySelector("dialog")).not.toHaveAttribute("open"));
+      expect(notice.closest("dialog")).toBeNull();
+      expect(document.body.textContent?.includes(CANARY)).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+      expect(screen.queryByText(change.confirmation)).not.toBeInTheDocument();
+    },
+  );
+
+  it("hides the change notice by itself after about six seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const change = KEY_CHANGES[0];
+    const { apiClient } = fakeServer({ "GET /api/providers/status": [json(200, change.before)], ...change.responses() });
+    renderGate(apiClient);
+    await openDialogFor(change.before);
+    change.act();
+    expect(await screen.findByText(change.confirmation)).toHaveAttribute("role", "status");
+
+    act(() => void vi.advanceTimersByTime(5000));
+    expect(screen.getByText(change.confirmation)).toBeInTheDocument();
+    act(() => void vi.advanceTimersByTime(1500));
+
+    expect(screen.queryByText(change.confirmation)).not.toBeInTheDocument();
+  });
+
+  it("closes an open key form with Cancel, drops the typed key and returns focus to the row button", async () => {
+    const { apiClient, calls } = fakeServer({ "GET /api/providers/status": [json(200, SETUP)] });
+    renderGate(apiClient);
+    await openKeyDialogFromBanner();
+    openRow("OpenAI");
+    const toggle = within(row("OpenAI")).getByRole("button", { expanded: true });
+    expect(toggle).toHaveTextContent("Close form");
+    fireEvent.change(keyInput("OpenAI"), { target: { value: `sk-${CANARY}-${"a".repeat(60)}` } });
+
+    fireEvent.click(within(row("OpenAI")).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByLabelText("OpenAI API key")).not.toBeInTheDocument();
+    expect(toggle).toHaveTextContent("Add key");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "API keys" })).toHaveAttribute("open");
+    openRow("OpenAI");
+    expect(keyInput("OpenAI")).toHaveValue("");
+    expect(calls.map((call) => call.method)).toEqual(["GET"]);
+  });
+
+  it.each([
+    ["the key field", "api_key"],
+    ["the form", null],
+  ])("shows a refused key on %s with one Error: word", async (_where, field) => {
+    const { apiClient } = fakeServer({
+      "GET /api/providers/status": [json(200, SETUP)],
+      "POST /api/providers/openai": [
+        json(400, { detail: { code: "PROVIDER_AUTHENTICATION_FAILED", field, message: REFUSED_OPENAI_WITH_CODE } }),
+      ],
+    });
+    renderGate(apiClient);
+    await openKeyDialogFromBanner();
+    openRow("OpenAI");
+    fireEvent.change(keyInput("OpenAI"), { target: { value: `sk-${CANARY}-${"a".repeat(60)}` } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Check and save key" }));
+
+    const shown = await within(row("OpenAI")).findByText(new RegExp(REFUSED_OPENAI.replace(/\./g, "\\.")));
+    expect(shown).toHaveTextContent(`Error: ${REFUSED_OPENAI}`);
+    expect(countErrorWords(row("OpenAI").textContent)).toBe(1);
+  });
+
+  it("shows a refused row change with one Error: word", async () => {
+    const { apiClient } = fakeServer({
+      "GET /api/providers/status": [json(200, OPENAI_IN_FILE)],
+      "POST /api/providers/openai/move-to-keychain": [
+        json(500, { detail: { code: "MOVE_FAILED", field: null, message: "The OpenAI key could not be moved. Error: MOVE_FAILED" } }),
+      ],
+    });
+    renderGate(apiClient);
+    await openKeyDialog();
+
+    fireEvent.click(within(row("OpenAI")).getByRole("button", { name: "Move to keychain" }));
+
+    expect(await within(row("OpenAI")).findByRole("alert")).toHaveTextContent("Error: The OpenAI key could not be moved.");
+    expect(countErrorWords(row("OpenAI").textContent)).toBe(1);
+  });
+
+  it("puts the progress line beside the save button, not in a row of its own", async () => {
+    const { apiClient } = fakeServer({
+      "GET /api/providers/status": [json(200, SETUP)],
+      "POST /api/providers/openai": [
+        json(400, { detail: { code: "PROVIDER_AUTHENTICATION_FAILED", field: null, message: REFUSED_OPENAI_WITH_CODE } }),
+      ],
+    });
+    renderGate(apiClient);
+    await openKeyDialogFromBanner();
+    openRow("OpenAI");
+    fireEvent.change(keyInput("OpenAI"), { target: { value: `sk-${CANARY}-${"a".repeat(60)}` } });
+    fireEvent.click(screen.getByRole("button", { name: "Check and save key" }));
+    await within(row("OpenAI")).findByRole("alert");
+
+    const progress = within(row("OpenAI")).getByRole("status");
+    const save = screen.getByRole("button", { name: "Check and save key" });
+    // An empty grid row of the form would leave a gap above the button.
+    expect(progress).toBeEmptyDOMElement();
+    expect(progress.parentElement).toBe(save.parentElement);
   });
 
   it("keeps the key out of browser storage, history and the URL", async () => {
