@@ -71,9 +71,9 @@ Configure the providers you want in `.env`:
   provider so you can do this in the browser.
 - **Long keys:** use the web page. The terminal prompt cannot take keys of 1024
   characters or more (short-term Bedrock keys are often longer).
-- **Checking:** the app checks a key with its provider, then saves it to `.env`.
-  A key that fails the check is not saved. The model list updates without a
-  restart.
+- **Checking:** the app checks a key with its provider, then saves it (see
+  [Where keys are stored](#where-keys-are-stored)). A key that fails the check
+  is not saved. The model list updates without a restart.
 - **Read-only keys:** a key set in your shell or in `config/app.env` shows as
   "Set in the environment, read-only". Change it where it is set, then restart.
 - **Compatible endpoints:** the dialog lists the endpoints registered in
@@ -91,6 +91,33 @@ Configure the providers you want in `.env`:
 - **Container:** the web page shows the state only; set the keys (for example
   `OPENAI_API_KEY`, or `BEDROCK_API_KEY` and `BEDROCK_REGION`) in the container
   environment instead, then restart it.
+
+### Where keys are stored
+
+- **Keychain first:** a key saved from the web page or the terminal menu goes
+  to your computer's keychain (macOS Keychain, Windows Credential Locker, or
+  the Linux Secret Service), through the `keyring` package. At startup the app
+  writes a test item there, reads it back and deletes it; only if that works is
+  the keychain used. Settings that are not secrets, such as `BEDROCK_REGION`
+  and the enabled compatible endpoint, stay in `.env`.
+- **One place only:** once a keychain write reads back the same, the app
+  removes that key's line from `.env`. At startup the keychain keys are loaded
+  after `.env`, so they survive a restart; a value your shell sets still wins.
+- **Fallback:** with no usable keychain (no backend, a "null" or "fail"
+  backend, or a test item that does not read back), keys go to `.env`, rewritten
+  owner-only (mode 600). The dialog says which store is in use.
+- **Move to keychain:** a key that an older version saved in `.env` shows
+  **Move to keychain** when a keychain works. The app writes the key to the
+  keychain, reads it back, and only then deletes the `.env` line; if the
+  read-back fails, nothing is deleted.
+- **Settings:** `REPORT_AGENT_KEY_STORE=file` always uses `.env`;
+  `REPORT_AGENT_KEY_STORE=env` (also implied inside a container) reads keys only
+  from the environment the platform injects and keeps the web page read-only.
+  `REPORT_AGENT_KEYCHAIN_SERVICE` changes the keychain service name (default
+  `epi-ai-agent`).
+- **Limits:** the upload plug reads keys from `.env` and cannot see keychain
+  keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
+  once for keychain access to each saved key.
 
 For a local vLLM server, run `python run_fastapi.py --reconfigure` and choose
 **Connect to a compatible endpoint**. For HPC setup, see

@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import type { ApiClient } from "./apiClient";
 import ProviderKeyForm, { PROVIDER_LABELS, providerErrorDetail } from "./ProviderKeyForm";
 import type { FormProvider } from "./ProviderKeyForm";
-import type { KeySource, ProviderState, ProviderStatus } from "./types";
+import type { KeySource, ProviderState, ProviderStatus, StoreLocation } from "./types";
 
 export type ProviderApi = Pick<
   ApiClient,
@@ -11,6 +11,7 @@ export type ProviderApi = Pick<
   | "removeBedrockKey"
   | "saveProviderKey"
   | "removeProviderKey"
+  | "moveKeyToKeychain"
   | "setCompatibleEndpoint"
 >;
 
@@ -40,11 +41,23 @@ function rowStatus(status: ProviderStatus, provider: FormProvider) {
   return { hint: null, ...status.providers[provider] };
 }
 
-export function sourceText(source: KeySource, state: ProviderState): string {
+const SAVED_IN: Record<StoreLocation, string> = {
+  keychain: "Saved in your computer's keychain",
+  file: "Saved in a protected file",
+};
+
+export function sourceText(
+  source: KeySource,
+  state: ProviderState,
+  storedIn?: StoreLocation | null,
+): string {
   if (source === "none") {
     return "Not set";
   }
-  const where = source === "app store" ? "Saved in this app" : "Set in the environment, read-only";
+  const where =
+    source === "app store"
+      ? (storedIn ? SAVED_IN[storedIn] : "Saved in this app")
+      : "Set in the environment, read-only";
   return `${where}. ${state === "working" ? "Works." : "Did not work."}`;
 }
 
@@ -72,6 +85,9 @@ function KeyRow({
   const [isWorking, setIsWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canChange = status.web_setup_available && row.source !== "environment";
+  // Only a key this app keeps in the protected file, and only when a keychain works.
+  const canMove =
+    canChange && row.stored_in === "file" && status.key_store?.keychain_available === true;
   const regionText =
     provider === "bedrock" && row.configured && status.bedrock.region
       ? ` Region ${status.bedrock.region}.`
@@ -96,6 +112,25 @@ function KeyRow({
     }
   }
 
+  async function moveToKeychain() {
+    if (isWorking) {
+      return;
+    }
+    setIsWorking(true);
+    setError(null);
+    try {
+      const updated = await report(
+        api.moveKeyToKeychain(provider),
+        `The ${label} key was moved to your computer's keychain.`,
+      );
+      onChanged(updated);
+    } catch (moveError) {
+      setError(providerErrorDetail(moveError).message);
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
   function save(apiKey: string, region: string) {
     const work =
       provider === "bedrock"
@@ -109,7 +144,7 @@ function KeyRow({
       <div className="provider-row-head">
         <h2 id={`${id}-name`}>{label}</h2>
         <p className={`provider-row-state provider-state-${row.state}`}>
-          {sourceText(row.source, row.state)}
+          {sourceText(row.source, row.state, row.stored_in)}
           {regionText}
         </p>
       </div>
@@ -139,6 +174,16 @@ function KeyRow({
               type="button"
             >
               Remove saved key
+            </button>
+          ) : null}
+          {canMove && !isConfirmingRemove ? (
+            <button
+              className="provider-row-toggle"
+              disabled={isWorking}
+              onClick={() => void moveToKeychain()}
+              type="button"
+            >
+              Move to keychain
             </button>
           ) : null}
         </div>
@@ -296,10 +341,15 @@ export default function ProviderSettings({ api, status, onChanged, report = pass
 
   return (
     <div className="provider-settings">
-      {status.web_setup_available ? null : (
+      {status.web_setup_available ? (
+        status.key_store ? (
+          <p className="provider-key-hint provider-store-note">{status.key_store.message}</p>
+        ) : null
+      ) : (
         <p className="provider-container-note">
-          This app runs in a container, so set the provider keys in the container environment
-          (for example OPENAI_API_KEY, or BEDROCK_API_KEY and BEDROCK_REGION), then restart it.
+          This app reads provider keys from the environment it runs in (a container or a cloud
+          platform), so set them there (for example OPENAI_API_KEY, or BEDROCK_API_KEY and
+          BEDROCK_REGION), then restart it.
         </p>
       )}
       {KEY_ROWS.map((provider) => (

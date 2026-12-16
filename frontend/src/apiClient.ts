@@ -506,6 +506,22 @@ export async function removeProviderKey(
   );
 }
 
+// Moves a key the app keeps in the protected file into the keychain. The body
+// is an empty JSON object: the server needs JSON, which a foreign page cannot
+// send without a preflight.
+export async function moveKeyToKeychain(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  provider: KeyProvider | "bedrock",
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, `/api/providers/${provider}/move-to-keychain`),
+      jsonPostInit({}),
+    ),
+  );
+}
+
 export async function setCompatibleEndpoint(
   fetchImpl: FetchImpl = fetch,
   apiBase = "",
@@ -571,6 +587,9 @@ export function createApiClient({
     },
     removeProviderKey(provider: KeyProvider) {
       return removeProviderKey(localFetch, apiBase, provider);
+    },
+    moveKeyToKeychain(provider: KeyProvider | "bedrock") {
+      return moveKeyToKeychain(localFetch, apiBase, provider);
     },
     setCompatibleEndpoint(endpointId: string, enabled: boolean) {
       return setCompatibleEndpoint(localFetch, apiBase, endpointId, enabled);
