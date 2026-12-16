@@ -2464,13 +2464,11 @@ class ReportAgentApiRuntime:
         keeps the original upload, so it can never be in here. Members are the staged files under
         their staged names, read through the integrity check."""
         limits = self.attachment_store.limits
-        if (
-            not attachment_ids
-            # at most what one message of checker files may hold (file_count_problem below says it exactly)
-            or len(attachment_ids) > limits.max_gate_data_files + GATE_CONTEXT_FILES
-            or len(set(attachment_ids)) != len(attachment_ids)
-        ):
+        if not attachment_ids or len(set(attachment_ids)) != len(attachment_ids):
             raise KeyError(thread_id)
+        # at most what one message of checker files may hold (file_count_problem below says it exactly)
+        if len(attachment_ids) > limits.max_gate_data_files + GATE_CONTEXT_FILES:
+            raise AttachmentError("TOO_MANY_FILES", "more files were chosen than one message may hold")
         self._thread(identity, thread_id)
         scope = self._attachment_scope(identity, thread_id)
         store = self.attachment_store
@@ -2487,7 +2485,7 @@ class ReportAgentApiRuntime:
             data_tables += isinstance(manifest.get("deidentification"), dict)
         # the counts one message of these files may hold: data tables and the other checker files
         if file_count_problem(0, data_tables, len(files) - data_tables, limits) is not None:
-            raise KeyError(thread_id)
+            raise AttachmentError("TOO_MANY_FILES", "more files were chosen than one message may hold")
         if len({name.casefold() for name, _content in files}) != len(files):
             raise AttachmentError("NAME_CLASH", "two of the chosen files have the same name")
         buffer = io.BytesIO()

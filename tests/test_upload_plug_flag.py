@@ -782,12 +782,43 @@ def test_passed_files_download_takes_a_delivery_wider_than_ten_files(tmp_path) -
     assert response.status_code == 200, response.text
     with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
         assert bundle.namelist() == names
-    # past what one message may hold (one more data table than the cap) the download fails as a whole
-    more = runtime.stage_attachments(
-        THREAD_ID, [("table_extra.csv", "text/csv", CSV)], deidentified=True, deidentification={"table_extra.csv": _summary(1)}
-    )
-    assert _passed(client, ids + [more.attachments[0].id]).status_code == 404
     assert len(ids) < limits.max_gate_data_files + GATE_CONTEXT_FILES
+
+
+def _staged_ids(runtime, names: list[str]) -> list[str]:
+    """Checker files staged in THREAD_ID; a .csv is a data table (it carries a record summary)."""
+    staged = runtime.stage_attachments(
+        THREAD_ID,
+        [(n, "text/csv" if n.endswith(".csv") else "text/plain", CSV if n.endswith(".csv") else TEXT) for n in names],
+        deidentified=True,
+        deidentification={n: _summary(1) for n in names if n.endswith(".csv")},
+    )
+    return [a.id for a in staged.attachments]
+
+
+TOO_MANY = (
+    "PASSED_FILES_TOO_MANY: more files were chosen than one message may hold; "
+    "remove some of them and download again"
+)
+
+
+def test_passed_files_download_refuses_more_than_one_message_holds(tmp_path) -> None:
+    from utils.attachment_artifacts import GATE_CONTEXT_FILES
+
+    runtime, client, _ids = _pulled(tmp_path)
+    limits = runtime.attachment_store.limits
+    # more ids than both caps together: refused before any file is looked up
+    unknown = [f"attachment-{i:032x}" for i in range(limits.max_gate_data_files + GATE_CONTEXT_FILES + 1)]
+    assert len(unknown) == 76
+    # one context file more than GATE_CONTEXT_FILES (51), then one data table more than the cap (26),
+    # each staged as two deliveries since staging refuses either in one
+    context = _staged_ids(runtime, [f"form_{i:02d}.txt" for i in range(GATE_CONTEXT_FILES)]) + _staged_ids(runtime, ["form_x.txt"])
+    tables = _staged_ids(runtime, [f"table_{i:02d}.csv" for i in range(limits.max_gate_data_files)]) + _staged_ids(runtime, ["table_x.csv"])
+    for asked in (unknown, context, tables):
+        response = _passed(client, asked)
+        assert (response.status_code, response.json()["detail"]) == (422, TOO_MANY), len(asked)
+    assert _passed(client, context[:-1]).status_code == 200
+    assert _passed(client, tables[:-1]).status_code == 200
 
 
 def test_passed_files_download_refuses_what_did_not_pass_or_is_not_staged_here(tmp_path) -> None:

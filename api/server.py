@@ -579,6 +579,14 @@ def create_app(
         except AttachmentError as exc:  # a ValueError: caught first
             if exc.code == "ATTACHMENT_NOT_FOUND":
                 raise HTTPException(status_code=404, detail="Passed files not found") from None
+            if exc.code == "TOO_MANY_FILES":
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "PASSED_FILES_TOO_MANY: more files were chosen than one message may hold; "
+                        "remove some of them and download again"
+                    ),
+                ) from None
             if exc.code == "NAME_CLASH":
                 raise HTTPException(
                     status_code=409,
