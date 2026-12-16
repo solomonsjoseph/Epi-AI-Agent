@@ -10,7 +10,9 @@ interface Props {
   staged: AttachmentManifestSummary[];
   errors: AttachmentUploadError[];
   isUploading: boolean;
-  zipOnly?: boolean;
+  // Set when an upload checker is configured: the paperclip opens the checker's window, where the
+  // study ZIP is picked. No file picker of this app opens then.
+  onOpenChecker?: () => void;
   // True when the app checked and no upload checker is configured: shows a visible badge.
   checkerOff?: boolean;
   // True until the app knows whether an upload checker is configured.
@@ -23,8 +25,6 @@ interface Props {
   onDismissError(index: number): void;
   onRemove(attachmentId: string): Promise<void>;
 }
-
-const ZIP_ONLY_EXTENSIONS = ".zip";
 
 const ACCEPTED_EXTENSIONS =
   ".csv,.tsv,.xls,.xlsx,.json,.xml,.pdf,.docx,.txt,.md,.png,.jpg,.jpeg";
@@ -45,7 +45,7 @@ export default function AttachmentComposer({
   staged,
   errors,
   isUploading,
-  zipOnly = false,
+  onOpenChecker,
   checkerOff = false,
   attachDisabled = false,
   checkerUnknown = false,
@@ -55,6 +55,7 @@ export default function AttachmentComposer({
   onRemove,
 }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const checkerOn = onOpenChecker !== undefined;
 
   return (
     <section
@@ -62,12 +63,12 @@ export default function AttachmentComposer({
       className="attachment-composer"
     >
       <input
-        accept={zipOnly ? ZIP_ONLY_EXTENSIONS : ACCEPTED_EXTENSIONS}
+        accept={ACCEPTED_EXTENSIONS}
         aria-hidden="true"
         className="attachment-composer-input"
         data-testid="attachment-file-input"
         disabled={disabled || attachDisabled}
-        multiple={!zipOnly}
+        multiple
         onChange={(event) => {
           const files = Array.from(event.target.files ?? []);
           if (files.length) {
@@ -137,11 +138,11 @@ export default function AttachmentComposer({
       <div className="message-form-actions">
         <div className="message-form-primary-actions">
           <button
-            aria-label={zipOnly ? "Attach a study ZIP" : "Attach files"}
+            aria-label={checkerOn ? "Attach a study ZIP" : "Attach files"}
             className="attachment-composer-picker"
             disabled={disabled || attachDisabled}
-            onClick={() => inputRef.current?.click()}
-            title={zipOnly ? "Attach a study ZIP" : "Attach files"}
+            onClick={() => (onOpenChecker ? onOpenChecker() : inputRef.current?.click())}
+            title={checkerOn ? "Attach a study ZIP" : "Attach files"}
             type="button"
           >
             <svg

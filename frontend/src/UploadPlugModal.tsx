@@ -11,11 +11,33 @@ type PlugMessage =
 const READY_TIMEOUT_MS = 20_000;
 const HANDLE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const CODE_PATTERN = /^[A-Z_]{1,64}$/;
+const TITLE = "Study upload check";
+
+const PLUG_LIMIT_CODES = new Set([
+  "TOO_MANY_FILES",
+  "FILE_TOO_LARGE",
+  "MESSAGE_ATTACHMENTS_TOO_LARGE",
+]);
+const CONTRACT_MISMATCH_CODES = new Set(["PLUG_CONTRACT_MISMATCH", "CONTRACT_MISMATCH"]);
+
+// One fixed sentence per kind of failure. A contract mismatch reads the same whether the checker
+// page reported it in the window or the app server got it when pulling the files.
+export function plugErrorMessage(code: string): string {
+  if (code === "PLUG_UNREACHABLE") {
+    return "the upload checker could not be reached; nothing was uploaded";
+  }
+  if (CONTRACT_MISMATCH_CODES.has(code)) {
+    return "the upload checker speaks a different version of the upload contract; nothing was uploaded";
+  }
+  if (PLUG_LIMIT_CODES.has(code)) {
+    return "the prepared files exceed this app's attachment limits; nothing was uploaded";
+  }
+  return "the upload checker did not release the files; nothing was uploaded";
+}
 
 interface Props {
   plug: UploadPlugInfo;
   threadId: string;
-  file: File;
   onDone(handle: string): void;
   onCancel(): void;
   onError(code: string): void;
@@ -69,10 +91,12 @@ export function parsePlugMessage(
   }
 }
 
+// The checker's window opens empty: the researcher picks the study ZIP inside the checker page. After
+// the page's ready, the app sends its upload limits only ({type: "caps"}), never a file. A refusal stays
+// in the page, which lets the researcher pick another ZIP; only done, cancel or an error close this.
 export default function UploadPlugModal({
   plug,
   threadId,
-  file,
   onDone,
   onCancel,
   onError,
@@ -119,11 +143,10 @@ export default function UploadPlugModal({
           window.clearTimeout(readyTimer);
           frameWindow.postMessage(
             {
-              type: "file",
+              type: "caps",
               contract: plug.contract,
               thread_id: threadId,
               caps: capsRef.current,
-              file,
             },
             plug.origin,
           );
@@ -146,18 +169,18 @@ export default function UploadPlugModal({
       window.clearTimeout(readyTimer);
       window.removeEventListener("message", handleMessage);
     };
-  }, [plug.origin, plug.contract, threadId, file]);
+  }, [plug.origin, plug.contract, threadId]);
 
   return (
     <div className="upload-plug-backdrop">
       <div
-        aria-label="Prepare study upload"
+        aria-label={TITLE}
         aria-modal="true"
         className="upload-plug-dialog"
         role="dialog"
       >
         <div className="upload-plug-header">
-          <span>Preparing {file.name}</span>
+          <span>{TITLE}</span>
           <button
             onClick={() => {
               if (!finishedRef.current) {

@@ -142,10 +142,10 @@ DATASET = b"id,year,visit\n" + b"".join(
 DICTIONARY = json.dumps(
     {"variables": [{"name": "year", "label": "Year of visit"}] * 40}
 ).encode()
-# Contract 4: dictionary, forms and metadata arrive byte for byte as uploaded, so a PDF form
+# Since contract 4: dictionary, forms and metadata arrive byte for byte as uploaded, so a PDF form
 # arrives as a PDF. Staging needs only its signature.
 FORM_PDF = b"%PDF-1.4\n% synthetic blank form\n" + b"0" * 64 + b"\n%%EOF\n"
-# Contract 4 keeps the researcher's own file names (spaces, parentheses and all).
+# Since contract 4 the researcher's own file names are kept (spaces, parentheses and all).
 DATASET_PATH = "dataset/Riverbend Heart (v2)_DATA.csv"
 DATASET_NAME = "Riverbend Heart (v2)_DATA.csv"
 # What the record names the same file by: its path in the uploaded ZIP.
@@ -211,7 +211,7 @@ def _uploaded(path: str) -> str:
 
 
 def _record_body(members=MEMBERS, **override) -> dict:
-    """Contract 4: the checker's per-column record for ``members``."""
+    """The checker's per-column record for ``members`` (since contract 4)."""
     columns: list[dict] = []
     risk: list[dict] = []
     for path, _mime, _content in members:
@@ -232,7 +232,7 @@ def _record_body(members=MEMBERS, **override) -> dict:
             risk.append(_risk(file))
     return {
         "columns": columns,
-        "contract": "4",
+        "contract": "5",
         "gate": "0.44.0",
         "method": "safe_harbor",
         "model": "test-model",
@@ -266,7 +266,7 @@ def _size_bound(members, record: bytes | None = None) -> int:
     return sum(len(content) for _path, content in entries) + 22 + sum(76 + 2 * len(path) for path, _c in entries)
 
 
-def _manifest(members=MEMBERS, archive: bytes | None = None, contract="4", record: bytes | None = None) -> dict:
+def _manifest(members=MEMBERS, archive: bytes | None = None, contract="5", record: bytes | None = None) -> dict:
     record = _record(members) if record is None else record
     archive = _member_zip(members, record=record) if archive is None else archive
     return {
@@ -306,7 +306,7 @@ def _patch_first_entry(
 
 
 class FakePlug:
-    """A contract-4 plug: the manifest at the delivery URL, the ZIP at ``/archive``."""
+    """A contract-5 plug: the manifest at the delivery URL, the ZIP at ``/archive``."""
 
     def __init__(
         self,
@@ -373,7 +373,7 @@ def test_plug_on_reports_origin_only() -> None:
     limits = AttachmentLimits()
     assert client.get("/api/upload-plug").json() == {
         "origin": PLUG_URL,
-        "contract": "4",
+        "contract": "5",
         "caps": {
             "max_files": limits.max_files_per_message,
             "max_file_bytes": limits.max_bytes,
@@ -420,12 +420,12 @@ def test_plug_pull_unzips_and_stages_members_under_their_uploaded_names() -> Non
             ],
         )
     ]
-    # Contract 4 only: the manifest, then the one archive; never the per-file route.
+    # Since contract 4: the manifest, then the one archive; never the per-file route.
     assert [r.url.path for r in plug.requests] == [
         f"/v1/deliveries/{HANDLE}",
         f"/v1/deliveries/{HANDLE}/archive",
     ]
-    assert all(r.headers["x-gate-contract"] == "4" for r in plug.requests)
+    assert all(r.headers["x-gate-contract"] == "5" for r in plug.requests)
     assert all(r.url.params["thread_id"] == THREAD_ID for r in plug.requests)
 
 
@@ -488,7 +488,7 @@ def test_plain_upload_is_never_flagged_even_if_the_form_asks(
     "extra",
     [
         {"deidentified": True},
-        {"record": {"contract": "4", "columns": []}},
+        {"record": {"contract": "5", "columns": []}},
         {"deidentification": {"method": "safe_harbor", "kept_columns": 0, "changed_columns": []}},
     ],
 )
@@ -731,7 +731,7 @@ def test_plug_malformed_manifest_is_not_fetched(change) -> None:
     assert not plug.archive_requested
 
 
-@pytest.mark.parametrize("contract", ["1", "3", 4, "4.0", None])
+@pytest.mark.parametrize("contract", ["1", "3", "4", 5, "5.0", None])
 def test_plug_manifest_on_another_contract_is_a_mismatch(contract) -> None:
     manifest = _manifest()
     if contract is None:
@@ -773,7 +773,7 @@ def _archive_refusal(archive: bytes, members=MEMBERS) -> str:
 
 
 def _stored_one(name: str = DATASET_PATH, content: bytes = DATASET) -> bytes:
-    # the record (contract 4) follows the member, so the member stays the first entry
+    # the record (since contract 4) follows the member, so the member stays the first entry
     record = _record([(DATASET_PATH, "text/csv", content)])
     return _zip([(name, content), (RECORD_PATH, record)], method=zipfile.ZIP_STORED)
 
@@ -1083,7 +1083,7 @@ def test_plug_refusal_logs_no_archive_detail(caplog) -> None:
 
 def test_plug_size_bound_matches_the_checker_formula() -> None:
     # The same example is pinned in the gate's tests: one 100-byte member at
-    # dataset/dataset_1.csv (21 characters) gives 100 + 22 + 76 + 42 = 240. Contract 4 adds the
+    # dataset/dataset_1.csv (21 characters) gives 100 + 22 + 76 + 42 = 240. Since contract 4 the bound adds the
     # record as one more entry: a 50-byte record at record/columns.json (19 characters) adds
     # 50 + 76 + 38.
     assert _size_bound([("dataset/dataset_1.csv", "text/csv", b"x" * 100)], record=b"y" * 50) == 240 + 50 + 76 + 38
@@ -1144,7 +1144,7 @@ def test_plug_asks_for_no_compressed_transfer_and_refuses_one() -> None:
     assert _refused(GzipPlug()) == "PLUG_REJECTED: the upload plug sent an encoded response"
 
 
-# Contract 4: the per-column record is validated, kept beside the files and never staged.
+# Since contract 4: the per-column record is validated, kept beside the files and never staged.
 
 
 def test_plug_record_is_validated_and_never_staged() -> None:
@@ -1181,7 +1181,7 @@ def test_plug_older_contract_manifest_is_a_contract_mismatch(contract: str) -> N
     assert not plug.archive_requested
 
 
-def test_plug_contract_4_manifest_with_a_report_entry_is_refused() -> None:
+def test_plug_current_manifest_with_a_report_entry_is_refused() -> None:
     manifest = _manifest()
     manifest["report"] = manifest.pop("record")
     plug = FakePlug(manifest=manifest)
@@ -1248,12 +1248,13 @@ RECORD_CHANGES = {
     **{f"missing-{key}": (lambda key: lambda b: b.pop(key))(key) for key in _record_body()},
     "extra-key": lambda b: b.update(tallies=[]),
     "contract-3": lambda b: b.update(contract="3"),
-    "contract-int": lambda b: b.update(contract=4),
+    "contract-4": lambda b: b.update(contract="4"),
+    "contract-int": lambda b: b.update(contract=5),
     "method-unknown": lambda b: b.update(method="limited_data_set"),
     "method-case": lambda b: b.update(method="Safe_Harbor"),
     "method-list": lambda b: b.update(method=["safe_harbor"]),
     "method-object": lambda b: b.update(method={}),
-    "contract-list": lambda b: b.update(contract=["4"]),
+    "contract-list": lambda b: b.update(contract=["5"]),
     "model-long": lambda b: b.update(model=LONG),
     "model-not-text": lambda b: b.update(model=None),
     "prompt-version-int": lambda b: b.update(prompt_version=1),
@@ -1541,7 +1542,7 @@ def test_required_with_a_plug_behaves_as_a_plug() -> None:
     settings = UploadPlugSettings(url=PLUG_URL, secret=SECRET, transport=httpx.MockTransport(plug), required=True)
     client = TestClient(create_app(runtime, provider_api_key="unused", upload_plug=settings))
     info = client.get("/api/upload-plug").json()
-    assert info["origin"] == PLUG_URL and info["contract"] == "4"
+    assert info["origin"] == PLUG_URL and info["contract"] == "5"
     response = client.post(
         f"/api/threads/{THREAD_ID}/attachments",
         files=[("files", ("raw.csv", b"name\nJane\n", "text/csv"))],

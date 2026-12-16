@@ -115,10 +115,16 @@ With no URL and the setting off, the app behaves as before and shows a
 
 ### What changes when it is on
 
-- The paperclip accepts one `.zip` file only. Plain uploads to
-  `/api/threads/{id}/attachments` are refused (409) before the body is read.
-- The ZIP is shown to the plug's page in a modal (iframe). The app never stores
-  or attaches the ZIP itself.
+- The paperclip opens the checker's window first, empty: the study ZIP (one
+  `.zip`) is picked inside the checker's page, and this app's own file picker
+  does not open. Plain uploads to `/api/threads/{id}/attachments` are refused
+  (409) before the body is read.
+- The checker's page runs in a modal (sandboxed iframe). The app never sees,
+  stores or attaches the ZIP itself, and does not learn its name: the
+  checker's errors are listed under "Study ZIP".
+- A refused or failed check stays in the window: the page lists the problems
+  and lets the researcher pick another ZIP. Only Accept and send, Cancel or an
+  error from the page (a contract or limits fault) close it.
 - When the plug releases the cleaned study ZIP, the browser gets only an opaque
   handle. The app pulls the ZIP from the plug server to server, opens it in
   memory (the ZIP itself is never written to disk or logged), checks it against
@@ -143,30 +149,32 @@ With no URL and the setting off, the app behaves as before and shows a
   Harbor or Expert Determination and answers Keep or Remove for any column the
   checker asks about. These choices are made in the checker, not in this app.
 
-### Contract version 4 (pinned)
+### Contract version 5 (pinned)
 
 Browser and plug page (`postMessage`, exact origin and source window checked
 both ways):
 
-- The app loads `{origin}/embed?thread_id={id}&contract=4`.
+- The app loads `{origin}/embed?thread_id={id}&contract=5`.
 - Plug to app: `{type: "ready"}`, `{type: "done", thread_id, handle}`,
   `{type: "cancel"}`, `{type: "error", code}`; every message carries
-  `contract: "4"`. Codes are `[A-Z_]` only; anything else becomes
-  `PLUG_REJECTED`. An `error` on another contract version is shown as a
-  contract mismatch.
-- App to plug, after `ready`: `{type: "file", contract, thread_id, caps, file}`.
-  `caps` holds this app's limits: `max_files`, `max_file_bytes`,
+  `contract: "5"`. Codes are `[A-Z_]` only; anything else becomes
+  `PLUG_REJECTED`. An `error` on another contract version, and a
+  `CONTRACT_MISMATCH` the app server gets when it pulls the files, show the
+  same contract-mismatch message.
+- App to plug, once, after `ready`: `{type: "caps", contract, thread_id, caps}`.
+  No file: the researcher picks the ZIP in the plug's page. `caps` holds this
+  app's limits: `max_files`, `max_file_bytes`,
   `max_total_bytes`, `max_table_rows`, `max_table_columns`, `max_table_cells`,
   `max_data_files`. Only the checker's data tables count against
   `max_data_files` (`REPORT_AGENT_ATTACHMENT_MAX_GATE_DATA_FILES`, default 25,
   1 to 100); its dictionaries, forms and package description ride along, up to 50.
 - A handle matches `^[A-Za-z0-9_-]{16,128}$`.
 
-App server and plug (`Authorization: Bearer {secret}`, `X-Gate-Contract: 4`,
+App server and plug (`Authorization: Bearer {secret}`, `X-Gate-Contract: 5`,
 query `thread_id`, no redirects, no proxy settings from the environment):
 
 - `GET {url}/v1/deliveries/{handle}` returns
-  `{contract: "4", archive: {size, sha256}, members: [{path, mime, size, sha256}, ...], record: {path, mime, size, sha256}}`.
+  `{contract: "5", archive: {size, sha256}, members: [{path, mime, size, sha256}, ...], record: {path, mime, size, sha256}}`.
   Each `path` is a role folder (`dataset`, `dictionary`, `forms` or `metadata`)
   and the uploaded file name: printable ASCII, no slash or backslash,
   starting with a letter, digit, `_` or `(`, at most 200 characters before

@@ -7,7 +7,7 @@ import {
 } from "./apiClient";
 import AgentActivityTimeline from "./AgentActivityTimeline";
 import AttachmentComposer from "./AttachmentComposer";
-import UploadPlugModal from "./UploadPlugModal";
+import UploadPlugModal, { plugErrorMessage } from "./UploadPlugModal";
 import AnalysisResultReview from "./AnalysisResultReview";
 import AppShell from "./AppShell";
 import ClarificationTrace from "./ClarificationTrace";
@@ -156,11 +156,9 @@ function ActivityMessage({ detail, steps, title }: ActivityMessageProps) {
   );
 }
 
-const PLUG_LIMIT_CODES = new Set([
-  "TOO_MANY_FILES",
-  "FILE_TOO_LARGE",
-  "MESSAGE_ATTACHMENTS_TOO_LARGE",
-]);
+// The checker's errors are listed under one fixed label: the ZIP is picked inside the checker's
+// window, so this app never learns its name.
+const PLUG_UPLOAD_LABEL = "Study ZIP";
 
 export default function App({
   apiClient,
@@ -219,7 +217,6 @@ export default function App({
   const [pendingPlugUpload, setPendingPlugUpload] = useState<{
     threadId: string;
     generation: number;
-    file: File;
   } | null>(null);
   const [submittedClarifications, setSubmittedClarifications] = useState<
     Record<string, ClarificationExchange>
@@ -830,7 +827,12 @@ export default function App({
     setError(null);
   }
 
-  async function selectPlugAttachment(file: File) {
+  // The paperclip with a checker configured: the checker's window opens first, empty, and the
+  // study ZIP is picked inside it.
+  async function openPlugUpload() {
+    if (!runtimeOptions || isBusy || uploadPlugMissing || pendingPlugUpload) {
+      return;
+    }
     let activeThreadId: string | null | undefined;
     try {
       activeThreadId = await ensureThread();
@@ -844,7 +846,6 @@ export default function App({
     setPendingPlugUpload({
       threadId: activeThreadId,
       generation: selectionGenerationRef.current,
-      file,
     });
   }
 
@@ -865,7 +866,7 @@ export default function App({
     try {
       const result = await apiClient.stagePlugAttachments(pending.threadId, handle);
       if (plugUploadIsCurrent(pending)) {
-        applyUploadResult(result, new Set([pending.file.name]));
+        applyUploadResult(result, new Set([PLUG_UPLOAD_LABEL]));
       }
     } catch (uploadError) {
       if (
@@ -873,7 +874,7 @@ export default function App({
         (uploadError.status === 422 || uploadError.status === 502)
       ) {
         if (plugUploadIsCurrent(pending)) {
-          addPlugError(pending.file.name, plugErrorCode(uploadError.detail));
+          addPlugError(plugErrorCode(uploadError.detail));
         }
       } else {
         await handleRequestError(uploadError, pending.threadId, pending.generation);
@@ -895,25 +896,14 @@ export default function App({
     const pending = pendingPlugUpload;
     setPendingPlugUpload(null);
     if (pending) {
-      addPlugError(pending.file.name, code);
+      addPlugError(code);
     }
   }
 
-  function addPlugError(filename: string, code: string) {
+  function addPlugError(code: string) {
     setAttachmentErrors((current) => [
-      ...current.filter((item) => item.filename !== filename),
-      {
-        filename,
-        code,
-        message:
-          code === "PLUG_UNREACHABLE"
-            ? "the upload checker could not be reached; nothing was uploaded"
-            : code === "PLUG_CONTRACT_MISMATCH"
-              ? "the upload checker speaks a different version of the upload contract; nothing was uploaded"
-              : PLUG_LIMIT_CODES.has(code)
-              ? "the prepared files exceed this app's attachment limits; nothing was uploaded"
-                : "the upload checker did not release this file; nothing was uploaded",
-      },
+      ...current.filter((item) => item.filename !== PLUG_UPLOAD_LABEL),
+      { filename: PLUG_UPLOAD_LABEL, code, message: plugErrorMessage(code) },
     ]);
   }
 
@@ -922,18 +912,16 @@ export default function App({
       return;
     }
     if (uploadPlug) {
-      if (files.length !== 1 || !files[0].name.toLowerCase().endsWith(".zip")) {
-        setAttachmentErrors((current) => [
-          ...current,
-          {
-            filename: files[0].name,
-            code: "UPLOAD_PLUG_REQUIRED",
-            message: "attach one study ZIP; loose files are not accepted",
-          },
-        ]);
-        return;
-      }
-      await selectPlugAttachment(files[0]);
+      // With a checker the paperclip never opens this app's file picker; files that reach here
+      // anyway are refused, never uploaded plainly.
+      setAttachmentErrors((current) => [
+        ...current.filter((item) => item.code !== "UPLOAD_PLUG_REQUIRED"),
+        {
+          filename: PLUG_UPLOAD_LABEL,
+          code: "UPLOAD_PLUG_REQUIRED",
+          message: "use the paperclip: the ZIP is picked in the upload checker's window",
+        },
+      ]);
       return;
     }
     setIsUploadingAttachments(true);
@@ -1591,7 +1579,7 @@ export default function App({
               onFilesSelected={selectAttachments}
               onRemove={removeStagedAttachment}
               staged={stagedAttachments}
-              zipOnly={uploadPlug !== null}
+              onOpenChecker={uploadPlug ? () => void openPlugUpload() : undefined}
               checkerOff={
                 uploadPlugChecked && uploadPlug === null && !uploadPlugMissing
               }
@@ -1602,7 +1590,6 @@ export default function App({
           </form>
           {uploadPlug && pendingPlugUpload ? (
             <UploadPlugModal
-              file={pendingPlugUpload.file}
               onCancel={() => setPendingPlugUpload(null)}
               onDone={(handle) => void finishPlugUpload(handle)}
               onError={failPlugUpload}

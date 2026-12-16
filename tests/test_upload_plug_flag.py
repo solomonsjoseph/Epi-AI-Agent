@@ -2,7 +2,7 @@
 
 The flag is set only server side by the plug route, carried through every hop
 that copies or projects an attachment, and never set on a plain upload or a
-derived file or dataset. Contract 4 adds, on each plug dataset file, a summary
+derived file or dataset. Since contract 4, each plug dataset file carries a summary
 of the plug's per-column record, carried the same way and shown to the model
 as fixed words and headers only. Synthetic data only; no model provider,
 database or network.
@@ -327,7 +327,7 @@ def test_no_request_model_accepts_the_flag_or_a_record() -> None:
         assert model.model_config.get("extra") == "forbid", model.__name__
         for name in CLIENT_FIELDS:
             assert name not in model.model_fields, (model.__name__, name)
-    record = {"contract": "4", "method": "safe_harbor", "columns": []}
+    record = {"contract": "5", "method": "safe_harbor", "columns": []}
     for name, value in (("deidentified", True), ("deidentification", record), ("record", record)):
         with pytest.raises(ValidationError):
             server.PlugAttachmentRequest.model_validate({"handle": "h" * 32, name: value})
@@ -538,7 +538,7 @@ def _plug_record(**override) -> dict:
             _record_column("visit_date", "date", "year only"),
             _record_column("sbp", "keep", "unchanged"),
         ],
-        "contract": "4",
+        "contract": "5",
         "gate": SENTINELS["gate"],
         "method": "safe_harbor",
         "model": SENTINELS["model"],
@@ -583,7 +583,7 @@ def _plug_settings(members: list[tuple[str, str, bytes]], record: dict | None = 
             bundle.writestr(info, content)
     archive = buffer.getvalue()
     manifest = {
-        "contract": "4",
+        "contract": "5",
         "record": {
             "path": "record/columns.json",
             "mime": "application/json",

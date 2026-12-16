@@ -69,7 +69,7 @@ class UploadPlugCaps(BaseModel):
     max_table_rows: int
     max_table_columns: int
     max_table_cells: int
-    # optional in contract 4: data tables only; the checker counts its other files itself
+    # optional since contract 4: data tables only; the checker counts its other files itself
     max_data_files: int
 
 

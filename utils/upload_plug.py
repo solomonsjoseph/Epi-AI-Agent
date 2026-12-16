@@ -1,15 +1,16 @@
 """Optional upload plug: a generic, opt-in hook on the paperclip upload.
 
 When ``REPORT_AGENT_UPLOAD_PLUG_URL`` is empty (the default) nothing changes.
-When it is set, the browser hands a chosen ZIP to the plug's page (shown in a
-modal), the plug prepares the files, and the browser gets back only an opaque
+When it is set, the paperclip opens the plug's page in a modal, the researcher
+picks the study ZIP inside it (the browser gives the page only this app's upload
+limits), the plug prepares the files, and the browser gets back only an opaque
 handle. This module then pulls the prepared study ZIP from the plug, server to
 server, with a shared secret, unzips it in memory and returns its files in the
 same shape the plain upload route stages, with the plug's per-column record.
 
 The app does not look inside the prepared files beyond checking the archive,
 their size, hash and type; what the plug does to them is the plug's business.
-The record (contract 4) is validated strictly, because a summary of it is shown
+The record (contract 5) is validated strictly, because a summary of it is shown
 to the model. Nothing pulled from the plug is written to disk or logged here.
 """
 
@@ -30,7 +31,8 @@ import httpx
 
 from utils.attachment_artifacts import GATE_CONTEXT_FILES
 
-CONTRACT_VERSION = "4"
+# Contract 5: the checker page picks the ZIP itself; the browser sends it the caps only.
+CONTRACT_VERSION = "5"
 
 PLUG_URL_ENV = "REPORT_AGENT_UPLOAD_PLUG_URL"
 PLUG_SECRET_ENV = "REPORT_AGENT_UPLOAD_PLUG_SECRET"
@@ -42,7 +44,7 @@ _FALSE_VALUES = {"", "0", "false", "no"}
 
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-# Contract 4: a role folder, then the file name as uploaded (printable ASCII, no slash or
+# A role folder, then the file name as uploaded (printable ASCII, no slash or
 # backslash, no leading dot), with an extension the app accepts.
 _MEMBER_PATH_RE = re.compile(
     r"^(dataset|dictionary|forms|metadata)/[A-Za-z0-9_(][ -.0-\[\]-~]{0,199}"
@@ -70,7 +72,7 @@ _ZIP_ENCRYPTED_FLAG = 0x1
 _LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1"}
 _MIN_SECRET_CHARS = 32
 _MAX_MANIFEST_BYTES = 64 * 1024
-# Contract 4: the plug's per-column record, the archive's last entry. It is validated here
+# The plug's per-column record, the archive's last entry. It is validated here
 # and never staged as a chat attachment; a per-file summary of it is kept with each dataset.
 _RECORD_PATH = "record/columns.json"
 _RECORD_MIME = "application/json"
@@ -371,7 +373,7 @@ def _check_manifest(
     if max_data_files is None:
         over = f"{len(entries)} files, {max_files} allowed" if len(entries) > max_files else None
     else:
-        # only data tables count against the data cap (contract 4, optional max_data_files);
+        # only data tables count against the data cap (optional max_data_files, since contract 4);
         # dictionaries, forms and the package description against the checker's own cap
         data = sum(1 for e in entries if isinstance(e, dict) and str(e.get("path", "")).startswith("dataset/"))
         if data > max_data_files:

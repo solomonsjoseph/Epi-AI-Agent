@@ -1,5 +1,6 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { AppForTesting } from "./App";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import AttachmentComposer from "./AttachmentComposer";
 import { getUploadPlug, isUploadPlugUnconfigured } from "./apiClient";
 import type { AttachmentManifestSummary } from "./types";
@@ -11,6 +12,7 @@ function renderComposer(props: {
   attachDisabled?: boolean;
   checkerOff?: boolean;
   staged?: AttachmentManifestSummary[];
+  onOpenChecker?: () => void;
 }) {
   return render(
     <AttachmentComposer
@@ -23,11 +25,114 @@ function renderComposer(props: {
       isUploading={false}
       onDismissError={vi.fn()}
       onFilesSelected={vi.fn()}
+      onOpenChecker={props.onOpenChecker}
       onRemove={vi.fn(async () => undefined)}
       staged={props.staged ?? []}
     />,
   );
 }
+
+describe("The paperclip", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("with no checker configured, opens the plain file picker as before", () => {
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    renderComposer({ checkerOff: true });
+    const input = screen.getByTestId("attachment-file-input") as HTMLInputElement;
+    expect(input.accept).toBe(".csv,.tsv,.xls,.xlsx,.json,.xml,.pdf,.docx,.txt,.md,.png,.jpg,.jpeg");
+    expect(input.multiple).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    expect(picker).toHaveBeenCalledTimes(1);
+  });
+
+  it("with the checker on, opens the checker window first and no file picker", () => {
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    const onOpenChecker = vi.fn();
+    renderComposer({ onOpenChecker });
+    fireEvent.click(screen.getByRole("button", { name: "Attach a study ZIP" }));
+    expect(onOpenChecker).toHaveBeenCalledTimes(1);
+    expect(picker).not.toHaveBeenCalled();
+  });
+});
+
+// The whole app with a stub server: only the routes the paperclip needs answer.
+const SETTINGS = {
+  model_name: "m", temperature: null, top_p: null, max_steps: null, timeout_seconds: null,
+  db_rag_embedding_model: "e", db_rag_reranker_model: "r",
+};
+const AVAILABLE = { status: "available", message: "" };
+const OPTIONS = {
+  defaults: SETTINGS,
+  models: [{
+    id: "m", label: "M", provider: "openai", provider_label: "OpenAI", supports_sampling_controls: false, summary: "",
+    initial_output_tokens: 1, automatic_output_token_ceiling: 1, user_output_token_increment: 1,
+    absolute_output_token_ceiling: 1, request_timeout_seconds: 1, workflow_timeout_seconds: 1,
+    automatic_output_cost: null, incremental_output_cost: null,
+  }],
+  capabilities: { publication_knowledge: AVAILABLE, db_rag_dataset: AVAILABLE, python_execution: AVAILABLE },
+  embedding_startup_status: {
+    profile_id: "p", profile_label: "P", provider: "x", index_compatibility: "ok", available: true,
+    retrieval_mode: "hybrid_vector_lexical", reason_code: null, message: "", compatible_study_ids: [], incompatible_study_ids: [],
+  },
+};
+const PLUG_INFO = {
+  origin: "http://127.0.0.1:8090",
+  contract: "5",
+  caps: { max_files: 10, max_file_bytes: 1, max_total_bytes: 1, max_table_rows: 1, max_table_columns: 1, max_table_cells: 1 },
+};
+
+function renderApp(plug: unknown) {
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(String(input), "http://app.test").pathname;
+    if (path === "/api/runtime/options") return json(OPTIONS);
+    if (path === "/api/runtime") return json(SETTINGS);
+    if (path === "/api/upload-plug") return json(plug);
+    if (path === "/api/threads") return json({ thread_id: "t1" });
+    return new Response(JSON.stringify({ detail: "not stubbed" }), { status: 404 });
+  });
+  // the sidebar keeps its width in localStorage, which this test environment does not provide
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+    removeItem: (key: string) => void kept.delete(key),
+  });
+  render(<AppForTesting fetchImpl={fetchImpl as unknown as typeof fetch} loadConversationHistory={false} />);
+  return fetchImpl;
+}
+
+describe("The paperclip in the app", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("with a checker configured, opens the checker's window empty and no file picker", async () => {
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    renderApp(PLUG_INFO);
+    const clip = await screen.findByRole("button", { name: "Attach a study ZIP" });
+    await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clip);
+    const dialog = await screen.findByRole("dialog", { name: "Study upload check" });
+    expect(dialog.querySelector("iframe")?.getAttribute("src")).toBe(
+      "http://127.0.0.1:8090/embed?thread_id=t1&contract=5",
+    );
+    expect(picker).not.toHaveBeenCalled();
+  });
+
+  it("with no checker configured, opens the plain file picker and no window", async () => {
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    renderApp(null);
+    const clip = await screen.findByRole("button", { name: "Attach files" });
+    await waitFor(() => expect((clip as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clip);
+    expect(picker).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("PHI checker: off")).toBeTruthy();
+  });
+});
 
 describe("Upload checker required but not configured", () => {
   it("says uploads are off and keeps the picker disabled", () => {
@@ -52,7 +157,7 @@ describe("Upload checker required but not configured", () => {
     expect(isUploadPlugUnconfigured({ required: true, configured: false })).toBe(true);
     expect(isUploadPlugUnconfigured(null)).toBe(false);
     expect(
-      isUploadPlugUnconfigured({ origin: "http://127.0.0.1:8090", contract: "4", caps: {} }),
+      isUploadPlugUnconfigured({ origin: "http://127.0.0.1:8090", contract: "5", caps: {} }),
     ).toBe(false);
     expect(isUploadPlugUnconfigured({ required: "true", configured: false })).toBe(false);
     const fetchImpl = vi.fn(

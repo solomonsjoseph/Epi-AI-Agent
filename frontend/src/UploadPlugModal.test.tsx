@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import UploadPlugModal, { parsePlugMessage } from "./UploadPlugModal";
+import UploadPlugModal, { parsePlugMessage, plugErrorMessage } from "./UploadPlugModal";
 
 const HANDLE = "a".repeat(32);
 
@@ -59,6 +59,26 @@ describe("parsePlugMessage", () => {
   });
 });
 
+describe("plugErrorMessage", () => {
+  it("says a contract mismatch the same way whether the checker page or the app server found it", () => {
+    const mismatch =
+      "the upload checker speaks a different version of the upload contract; nothing was uploaded";
+    expect(plugErrorMessage("PLUG_CONTRACT_MISMATCH")).toBe(mismatch);
+    expect(plugErrorMessage("CONTRACT_MISMATCH")).toBe(mismatch);
+  });
+
+  it("keeps one fixed message per kind of failure", () => {
+    expect(plugErrorMessage("PLUG_UNREACHABLE")).toBe(
+      "the upload checker could not be reached; nothing was uploaded",
+    );
+    expect(plugErrorMessage("FILE_TOO_LARGE")).toBe(
+      "the prepared files exceed this app's attachment limits; nothing was uploaded",
+    );
+    expect(plugErrorMessage("PLUG_REJECTED")).toBe(
+      "the upload checker did not release the files; nothing was uploaded",
+    );
+  });
+});
 
 const PLUG = {
   origin: "http://127.0.0.1:8090",
@@ -68,8 +88,7 @@ const PLUG = {
 
 function renderModal() {
   const callbacks = { onDone: vi.fn(), onCancel: vi.fn(), onError: vi.fn() };
-  const file = new File(["zip"], "study.zip");
-  render(<UploadPlugModal plug={PLUG as never} threadId="t1" file={file} {...callbacks} />);
+  render(<UploadPlugModal plug={PLUG as never} threadId="t1" {...callbacks} />);
   const frame = screen.getByTitle("Study upload preparation") as HTMLIFrameElement;
   const target = frame.contentWindow as Window;
   const posted = vi.spyOn(target, "postMessage").mockImplementation(() => undefined);
@@ -77,7 +96,7 @@ function renderModal() {
     act(() => {
       window.dispatchEvent(new MessageEvent("message", { data, origin, source: source as Window }));
     });
-  return { callbacks, file, frame, posted, send };
+  return { callbacks, frame, posted, send };
 }
 
 describe("UploadPlugModal message gate", () => {
@@ -102,16 +121,23 @@ describe("UploadPlugModal message gate", () => {
     expect(callbacks.onDone).toHaveBeenCalledWith(HANDLE);
   });
 
-  it("posts the file only to the plug origin after a ready from the frame", () => {
-    const { file, posted, send, frame } = renderModal();
+  it("opens empty: a fixed title, no file and no file name", () => {
+    renderModal();
+    expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe("Study upload check");
+    expect(screen.getByText("Study upload check")).toBeTruthy();
+    expect(screen.queryByText(/Preparing|\.zip/)).toBeNull();
+  });
+
+  it("posts the caps only, to the plug origin, after a ready from the frame", () => {
+    const { posted, send, frame } = renderModal();
     expect(frame.getAttribute("src")).toBe("http://127.0.0.1:8090/embed?thread_id=t1&contract=1");
     send({ type: "ready", contract: "1" });
     expect(posted).toHaveBeenCalledTimes(1);
     const [message, origin] = posted.mock.calls[0] as [Record<string, unknown>, string];
     expect(origin).toBe(PLUG.origin);
-    expect(message.type).toBe("file");
-    expect(message.file).toBe(file);
-    expect(message.thread_id).toBe("t1");
+    expect(message).toEqual({ type: "caps", contract: "1", thread_id: "t1", caps: PLUG.caps });
+    send({ type: "ready", contract: "1" });
+    expect(posted).toHaveBeenCalledTimes(1);
   });
 
   it("ignores messages from another origin or another window", () => {
