@@ -140,9 +140,12 @@ Configure the providers you want in `.env`:
   the same Python, and on macOS that Python can read the app's keychain items
   without a prompt. The code check refuses imports of `keyring`, `keyrings`,
   `secretstorage`, `jeepney`, `win32ctypes`, `dotenv`, every top-level package
-  and module of this repository, and the indirect importers `importlib`,
-  `builtins`, `pkgutil`, `runpy` and `__import__`. The analysis process also
-  gets the "null" keyring backend. This is a policy check, not an
+  and module of this repository, the modules beside the analysis worker script
+  and `__main__`, and the indirect importers `importlib`, `builtins`,
+  `pkgutil`, `runpy` and `__import__`; it also refuses any `.open(...)` call
+  (such as `io.open` or `gzip.open`). The analysis process starts with
+  `python -P`, so the worker's folder is not on its import path, and gets the
+  "null" keyring backend. This is a policy check, not an
   operating-system boundary: Guarded Local mode has none, and bypasses exist
   (for example through `sys.modules` or objects the allowed libraries expose).
 - **Limits:** the upload plug reads keys from `.env` and cannot see keychain

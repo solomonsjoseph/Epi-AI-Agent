@@ -59,7 +59,9 @@ def _child_environment(run_dir: Path) -> dict[str, str]:
             "VECLIB_MAXIMUM_THREADS": "1",
             # Defence in depth behind the import policy in
             # tools/execution_policy.py (which refuses keyring, its backend
-            # libraries, dotenv and this repository's own modules): keyring in
+            # libraries, dotenv, this repository's own modules and the
+            # modules beside the worker script; _worker_command also starts
+            # the worker with -P so that folder is off sys.path): keyring in
             # the child resolves to the null backend, which returns no saved
             # key. Both are policy checks, not an OS boundary; generated code
             # runs as this user and bypasses exist.
@@ -70,7 +72,10 @@ def _child_environment(run_dir: Path) -> dict[str, str]:
 
 
 def _worker_command() -> list[str]:
-    return [sys.executable, str(Path(__file__).with_name("worker.py"))]
+    # -P keeps the worker's own folder off sys.path, so generated code cannot
+    # import the modules beside it. Not -I: that also ignores the PYTHON*
+    # variables the child needs (PYTHONUTF8).
+    return [sys.executable, "-P", str(Path(__file__).with_name("worker.py"))]
 
 
 def _failure(

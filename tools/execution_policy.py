@@ -112,8 +112,18 @@ FIRST_PARTY_MODULES = (
     "tools",
     "utils",
 )
+# The modules beside the worker script (epi_agent/runtimes/python) and the
+# worker itself as __main__. The worker starts with python -P, so its folder
+# is not on sys.path; refusing the names as well keeps a second guard if that
+# flag is ever dropped. A test compares this list with that folder.
+WORKER_MODULES = (
+    "__main__",
+    "local_process",
+    "models",
+    "worker",
+)
 DISALLOWED_IMPORT_RULES.update(
-    {name: "PY_HOST_ENVIRONMENT_ACCESS" for name in FIRST_PARTY_MODULES}
+    {name: "PY_HOST_ENVIRONMENT_ACCESS" for name in (*FIRST_PARTY_MODULES, *WORKER_MODULES)}
 )
 
 DISALLOWED_NAME_CALL_RULES = {
@@ -128,6 +138,9 @@ DISALLOWED_NAME_CALL_RULES = {
 }
 
 DISALLOWED_METHOD_RULES = {
+    # io.open, codecs.open, gzip.open, tarfile.open and the like: the name
+    # call rule only catches a bare open(...).
+    "open": "PY_FILESYSTEM_ACCESS",
     "read_bytes": "PY_FILESYSTEM_ACCESS",
     "read_text": "PY_FILESYSTEM_ACCESS",
     "write_bytes": "PY_FILESYSTEM_ACCESS",
