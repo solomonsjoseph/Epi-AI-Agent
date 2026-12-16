@@ -363,9 +363,15 @@ def _pull(client: TestClient, handle: str = HANDLE, thread: str = THREAD_ID):
     )
 
 
+def _download(client: TestClient, thread: str = THREAD_ID):
+    ids = ["attachment-" + "0" * 32]
+    return client.post(f"/api/threads/{thread}/plug-attachments/archive", json={"attachment_ids": ids})
+
+
 def test_plug_off_hides_plug_routes(client: TestClient) -> None:
     assert client.get("/api/upload-plug").json() is None
     assert _pull(client).status_code == 404
+    assert _download(client).status_code == 404
 
 
 def test_plug_on_reports_origin_only() -> None:
@@ -545,6 +551,9 @@ def test_plug_unknown_thread_is_404() -> None:
     plug = FakePlug()
     assert _pull(_plug_client(FakeRuntime(), plug), thread="other").status_code == 404
     assert plug.requests == []
+    # the passed-files download: ownership is checked before any file is looked up
+    response = _download(_plug_client(FakeRuntime(), plug), thread="other")
+    assert (response.status_code, response.json()["detail"]) == (404, "Conversation not found")
 
 
 def _refused(plug: FakePlug, runtime: FakeRuntime | None = None) -> str:

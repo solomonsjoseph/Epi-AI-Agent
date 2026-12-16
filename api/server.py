@@ -92,6 +92,14 @@ class PlugAttachmentRequest(BaseModel):
     handle: str
 
 
+class PassedFilesRequest(BaseModel):
+    """The staged files that passed the upload checker to download as one ZIP: ids only, in the body."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attachment_ids: list[str]
+
+
 _UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 _PLUG_UPLOAD_REFUSAL = (
     "UPLOAD_PLUG_REQUIRED: uploads go through the upload "
@@ -551,6 +559,48 @@ def create_app(
                 ),
             )
         return result
+
+    @api.post("/api/threads/{thread_id}/plug-attachments/archive")
+    def download_passed_files(
+        thread_id: str,
+        request: PassedFilesRequest,
+        identity: RequestIdentity = Depends(local_request_identity),
+    ) -> Response:
+        """The chosen staged files that passed the upload checker, as one ZIP. Only this
+        conversation's files that the checker delivered and that are still staged."""
+        if not plug.enabled:
+            raise HTTPException(status_code=404, detail="No upload plug is configured")
+        try:
+            runtime.authorize_thread(identity, thread_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Conversation not found") from exc
+        try:
+            content = runtime.plug_attachments_archive(identity, thread_id, request.attachment_ids)
+        except AttachmentError as exc:  # a ValueError: caught first
+            if exc.code == "ATTACHMENT_NOT_FOUND":
+                raise HTTPException(status_code=404, detail="Passed files not found") from None
+            if exc.code == "NAME_CLASH":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "PASSED_FILES_NAME_CLASH: two of these files have the same name; "
+                        "remove one of them and download again"
+                    ),
+                ) from None
+            raise HTTPException(
+                status_code=409,
+                detail="PASSED_FILES_UNREADABLE: a passed file failed its check; upload the study ZIP again",
+            ) from None
+        except (KeyError, ValueError):  # an id that is not a staged checker file here; an unsafe thread id
+            raise HTTPException(status_code=404, detail="Passed files not found") from None
+        return Response(
+            content=content,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": _content_disposition("attachment", "passed_files.zip"),
+                "Cache-Control": "no-store",
+            },
+        )
 
     @api.delete(
         "/api/threads/{thread_id}/attachments/{attachment_id}",

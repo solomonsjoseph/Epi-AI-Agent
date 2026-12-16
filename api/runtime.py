@@ -15,6 +15,7 @@ from pathlib import Path
 import threading
 import time
 import uuid
+import zipfile
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -320,6 +321,17 @@ def _checkpoint_contains_user_turn(
         and event.get("type") == "user"
         and str(event.get("user_turn_hash") or "") == turn_hash
         for event in events
+    )
+
+
+def _plain_file_name(name: object) -> bool:
+    """A name that can be a ZIP member as it is: no folder, no parent step, no control character."""
+    return (
+        isinstance(name, str)
+        and name not in {"", ".", ".."}
+        and "/" not in name
+        and "\\" not in name
+        and all(ord(character) >= 32 and character != "\x7f" for character in name)
     )
 
 
@@ -2437,6 +2449,47 @@ class ReportAgentApiRuntime:
             self._attachment_scope(identity, thread_id),
             attachment_id,
         )
+
+    def plug_attachments_archive(
+        self,
+        identity: RequestIdentity,
+        thread_id: str,
+        attachment_ids: list[str],
+    ) -> bytes:
+        """The chosen files that passed the upload checker, as one ZIP built in memory.
+
+        Each id must name a file of this conversation that the checker delivered (flagged
+        de-identified) and that is still staged; otherwise the whole download fails. The checker
+        keeps the original upload, so it can never be in here. Members are the staged files under
+        their staged names, read through the integrity check."""
+        limits = self.attachment_store.limits
+        if (
+            not attachment_ids
+            or len(attachment_ids) > limits.max_files_per_message
+            or len(set(attachment_ids)) != len(attachment_ids)
+        ):
+            raise KeyError(thread_id)
+        self._thread(identity, thread_id)
+        scope = self._attachment_scope(identity, thread_id)
+        store = self.attachment_store
+        files: list[tuple[str, bytes]] = []
+        for attachment_id in attachment_ids:
+            manifest = store.require(scope, attachment_id)
+            if manifest.get("deidentified") is not True or manifest.get("status") != "staged":
+                raise KeyError(attachment_id)
+            name = manifest.get("filename")
+            if not _plain_file_name(name):
+                raise AttachmentError("ATTACHMENT_CORRUPTED", "a staged file name is not a plain file name")
+            files.append((name, store.read_bytes(scope, attachment_id)))
+        if len({name.casefold() for name, _content in files}) != len(files):
+            raise AttachmentError("NAME_CLASH", "two of the chosen files have the same name")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as bundle:
+            for name, content in files:
+                info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                bundle.writestr(info, content)
+        return buffer.getvalue()
 
     def conversation_attachment_bytes(
         self,

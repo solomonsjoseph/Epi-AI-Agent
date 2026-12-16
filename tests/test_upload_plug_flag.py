@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 import api.schemas as schemas
 import api.server as server
 from api.runtime import ReportAgentApiRuntime, _conversation, _message_attachments
-from utils.attachment_artifacts import LocalAttachmentStore
+from utils.attachment_artifacts import AttachmentError, LocalAttachmentStore
 from utils.attachment_readers import AttachmentReaderService, _manifest_card
 from utils.display_history import build_display_history
 
@@ -320,6 +320,7 @@ CLIENT_FIELDS = ("deidentified", "deidentification", "record")
 def test_no_request_model_accepts_the_flag_or_a_record() -> None:
     models = _request_models()
     assert {model.__name__ for model in models} >= {
+        "PassedFilesRequest",
         "PlugAttachmentRequest",
         "SubmitMessageRequest",
     }
@@ -623,7 +624,7 @@ PLUG_MEMBERS = [
 ]
 
 
-def _pull_into_real_store(tmp_path, members=PLUG_MEMBERS, record: dict | None = None):
+def _real_store_client(tmp_path, members=PLUG_MEMBERS, record: dict | None = None):
     from fastapi.testclient import TestClient
 
     from api.server import create_app
@@ -631,6 +632,11 @@ def _pull_into_real_store(tmp_path, members=PLUG_MEMBERS, record: dict | None = 
     runtime = _route_runtime(tmp_path)
     settings, handle = _plug_settings(members, record)
     client = TestClient(create_app(runtime, provider_api_key="unused", upload_plug=settings))
+    return runtime, client, handle
+
+
+def _pull_into_real_store(tmp_path, members=PLUG_MEMBERS, record: dict | None = None):
+    runtime, client, handle = _real_store_client(tmp_path, members, record)
     response = client.post(f"/api/threads/{THREAD_ID}/plug-attachments", json={"handle": handle})
     return runtime, response
 
@@ -705,6 +711,114 @@ def test_plug_pdf_form_stages_and_reads_as_is(tmp_path) -> None:
     document = AttachmentReaderService(store, tmp_path).read_document(scope, pdf["id"])
     assert document["page_count"] == 1
     assert "Baseline visit form" in document["text"]
+
+
+# --- Download of the passed files: the chosen staged plug files as one ZIP ----------
+
+
+PASSED = "/api/threads/{}/plug-attachments/archive"
+
+
+def _pulled(tmp_path, members=PLUG_MEMBERS):
+    """Pull through the plug route into the real store; the runtime, the client and the staged ids."""
+    runtime, client, handle = _real_store_client(tmp_path, members)
+    response = client.post(f"/api/threads/{THREAD_ID}/plug-attachments", json={"handle": handle})
+    assert response.status_code == 200, response.text
+    return runtime, client, [a["id"] for a in response.json()["attachments"]]
+
+
+def _passed(client, ids, thread: str = THREAD_ID):
+    return client.post(PASSED.format(thread), json={"attachment_ids": ids})
+
+
+def test_passed_files_download_is_one_zip_of_the_staged_plug_files(tmp_path) -> None:
+    import io
+    import zipfile
+
+    runtime, client, ids = _pulled(tmp_path)
+    response = _passed(client, ids)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/zip"
+    assert response.headers["content-disposition"].startswith('attachment; filename="passed_files.zip"')
+    assert response.headers["cache-control"] == "no-store"
+    with zipfile.ZipFile(io.BytesIO(response.content)) as bundle:
+        names = bundle.namelist()
+        got = {name: bundle.read(name) for name in names}
+    # exactly the staged files under their staged names, in the order asked: no record, no folder,
+    # nothing the checker left out
+    assert names == [DATASET_NAME, "Baseline CRF (blank).pdf", "Data Dictionary.txt"]
+    store, scope = runtime.attachment_store, runtime._attachment_scope(THREAD_ID, THREAD_ID)
+    for attachment_id, name in zip(ids, names):
+        assert got[name] == store.read_bytes(scope, attachment_id)
+    assert [got[name] for name in names] == [content for _path, _mime, content in PLUG_MEMBERS]
+    alone = _passed(client, ids[1:2])  # only the ones asked for
+    with zipfile.ZipFile(io.BytesIO(alone.content)) as bundle:
+        assert bundle.namelist() == ["Baseline CRF (blank).pdf"]
+    # built in memory: nothing new is written under the runtime root
+    for stored in tmp_path.rglob("*"):
+        if stored.is_file():
+            assert not stored.read_bytes().startswith(b"PK\x03\x04"), stored
+
+
+def test_passed_files_download_refuses_what_did_not_pass_or_is_not_staged_here(tmp_path) -> None:
+    from api.auth import AuthenticatedUser, RequestIdentity
+
+    runtime, client, ids = _pulled(tmp_path)
+    store, scope = runtime.attachment_store, runtime._attachment_scope(THREAD_ID, THREAD_ID)
+    plain = store.stage(scope, "study.csv", "text/csv", CSV)["id"]  # in this conversation, never through the plug
+    for asked in ([plain], ids + [plain], ["attachment-" + "0" * 32], [], ids + ids[:1]):
+        response = _passed(client, asked)
+        assert response.status_code == 404, (asked, response.text)
+        assert response.json()["detail"] == "Passed files not found"
+    # another conversation, even with this one's ids, and another user of the same conversation
+    assert _passed(client, ids, thread="thread-2").status_code == 404
+    other = RequestIdentity(user=AuthenticatedUser(owner_user_id="someone-else"), session_id="s")
+    with pytest.raises(AttachmentError) as found:
+        runtime.plug_attachments_archive(other, THREAD_ID, ids)  # another user's folder holds none of them
+    assert found.value.code == "ATTACHMENT_NOT_FOUND"
+    # sent with a message (no longer staged): not this download's
+    store.begin_binding(scope, ids[0])
+    store.commit_binding(scope, ids[0])
+    assert _passed(client, ids).status_code == 404
+    assert _passed(client, ids[1:]).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "attachment_id",
+    ["../attachment-" + "0" * 32, "attachment-" + "0" * 31 + "/", "..", "attachment-" + "0" * 32 + "/../x", "%2e%2e"],
+)
+def test_passed_files_download_refuses_a_path_for_an_id(tmp_path, attachment_id: str) -> None:
+    _runtime, client, ids = _pulled(tmp_path)
+    assert _passed(client, ids[:1] + [attachment_id]).status_code == 404
+
+
+@pytest.mark.parametrize("thread", ["%2E%2E", "..%2Fthread-1", "thread-1%00"])
+def test_passed_files_download_refuses_a_path_for_a_thread(tmp_path, thread: str) -> None:
+    _runtime, client, ids = _pulled(tmp_path)
+    assert _passed(client, ids, thread=thread).status_code == 404
+
+
+def test_passed_files_download_refuses_a_stored_name_that_is_a_path_or_a_clash(tmp_path) -> None:
+    runtime, client, ids = _pulled(tmp_path)
+    store, scope = runtime.attachment_store, runtime._attachment_scope(THREAD_ID, THREAD_ID)
+    path = store._manifest_path(scope, ids[0])
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    for hostile in ("../evil.csv", "a/b.csv", "a\\b.csv", "..", ""):
+        path.write_text(json.dumps({**manifest, "filename": hostile}), encoding="utf-8")
+        response = _passed(client, ids)
+        assert response.status_code == 409, (hostile, response.text)
+        assert response.json()["detail"].startswith("PASSED_FILES_UNREADABLE:")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    # a second delivery into the same conversation stages the same names: one ZIP cannot hold both
+    _same, _client, handle = _real_store_client(tmp_path)
+    again = client.post(f"/api/threads/{THREAD_ID}/plug-attachments", json={"handle": handle})
+    assert again.status_code == 200, again.text
+    clash = _passed(client, ids + [a["id"] for a in again.json()["attachments"]])
+    assert clash.status_code == 409
+    assert clash.json()["detail"].startswith("PASSED_FILES_NAME_CLASH:")
+    # a file changed on disk after staging fails its integrity check
+    store._content_path(scope, ids[1]).write_bytes(b"%PDF-1.4 changed\n")
+    assert _passed(client, ids).json()["detail"].startswith("PASSED_FILES_UNREADABLE:")
 
 
 def _bound_plug_state(tmp_path, record: dict | None = None) -> tuple[dict, list[str], ReportAgentApiRuntime]:
