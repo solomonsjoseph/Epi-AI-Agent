@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import ipaddress
 import json
 import inspect
@@ -52,7 +53,7 @@ from api.schemas import (
     TablePreview,
 )
 from utils.attachment_artifacts import AttachmentError, AttachmentLimits
-from utils.provider_setup import ProviderSetupError
+from utils.provider_setup import KEY_PROVIDERS, ProviderSetupError
 from utils.review_interrupts import InvalidInterruptDecisionError
 
 
@@ -249,13 +250,16 @@ def _require_local_browser_request(
     _require_loopback_host_and_own_origin(request, extra_origins)
 
 
-async def _read_provider_key_request(request: Request) -> tuple[object, object]:
-    """Parse the key request by hand: FastAPI's 422 would echo the input back."""
+async def _read_provider_request(request: Request, fields: str) -> dict[str, object]:
+    """Parse a provider setup request by hand: FastAPI's 422 would echo the input back.
+
+    ``fields`` names the expected text fields for the error message only.
+    """
     content_type = request.headers.get("content-type", "")
     if content_type.split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(
             status_code=415,
-            detail={"code": "REQUEST_INVALID", "field": None, "message": "Send the key as JSON."},
+            detail={"code": "REQUEST_INVALID", "field": None, "message": "Send the request as JSON."},
         )
     body = bytearray()
     async for chunk in request.stream():
@@ -266,7 +270,7 @@ async def _read_provider_key_request(request: Request) -> tuple[object, object]:
                 detail={
                     "code": "REQUEST_TOO_LARGE",
                     "field": "api_key",
-                    "message": "The request is too large to hold an Amazon Bedrock API key.",
+                    "message": "The request is too large to hold an API key.",
                 },
             )
     try:
@@ -280,16 +284,21 @@ async def _read_provider_key_request(request: Request) -> tuple[object, object]:
             detail={
                 "code": "REQUEST_INVALID",
                 "field": None,
-                "message": "Send a JSON object with api_key and region text fields.",
+                "message": f"Send a JSON object with {fields}.",
             },
         )
-    return payload.get("api_key"), payload.get("region")
+    return payload
+
+
+_PROVIDER_SETUP_STATUS_CODES = {
+    "WEB_SETUP_UNAVAILABLE": 403,
+    "KEY_READ_ONLY": 409,
+    "SAVE_FAILED": 500,
+}
 
 
 def _provider_setup_http_error(error: ProviderSetupError) -> HTTPException:
-    status_code = 403 if error.code == "WEB_SETUP_UNAVAILABLE" else 400
-    if error.code == "SAVE_FAILED":
-        status_code = 500
+    status_code = _PROVIDER_SETUP_STATUS_CODES.get(error.code, 400)
     return HTTPException(status_code=status_code, detail=error.as_detail())
 
 
@@ -821,20 +830,57 @@ def _add_provider_setup_routes(
     def provider_status() -> dict[str, Any]:
         return provider_setup.status()
 
-    @api.post("/api/providers/bedrock", dependencies=guarded)
-    async def save_bedrock_key(request: Request) -> dict[str, Any]:
-        api_key, region = await _read_provider_key_request(request)
+    async def run_setup(change: Callable[..., dict[str, Any]], *args: object) -> dict[str, Any]:
+        # Verification is a network call: keep it off the event loop.
         try:
-            return await run_in_threadpool(provider_setup.save_bedrock, api_key, region)
+            return await run_in_threadpool(change, *args)
         except ProviderSetupError as error:
             raise _provider_setup_http_error(error) from None
 
+    @api.post("/api/providers/bedrock", dependencies=guarded)
+    async def save_bedrock_key(request: Request) -> dict[str, Any]:
+        payload = await _read_provider_request(request, "api_key and region text fields")
+        return await run_setup(provider_setup.save_bedrock, payload.get("api_key"), payload.get("region"))
+
     @api.delete("/api/providers/bedrock", dependencies=guarded)
-    def remove_bedrock_key() -> dict[str, Any]:
-        try:
-            return provider_setup.remove_bedrock()
-        except ProviderSetupError as error:
-            raise _provider_setup_http_error(error) from None
+    async def remove_bedrock_key() -> dict[str, Any]:
+        return await run_setup(provider_setup.remove_bedrock)
+
+    # Compatible endpoints: only an id from config/custom_models.json is
+    # accepted; the controller checks it against the registered list.
+    @api.post("/api/providers/compatible/enable", dependencies=guarded)
+    async def enable_compatible_endpoint(request: Request) -> dict[str, Any]:
+        payload = await _read_provider_request(request, "an endpoint_id text field")
+        return await run_setup(provider_setup.enable_endpoint, payload.get("endpoint_id"))
+
+    @api.post("/api/providers/compatible/disable", dependencies=guarded)
+    async def disable_compatible_endpoint(request: Request) -> dict[str, Any]:
+        payload = await _read_provider_request(request, "an endpoint_id text field")
+        return await run_setup(provider_setup.disable_endpoint, payload.get("endpoint_id"))
+
+    # One fixed route pair per key provider, never a path parameter, so no
+    # other name can reach the controller.
+    for provider in KEY_PROVIDERS:
+        _add_key_provider_routes(api, provider, guarded, run_setup, provider_setup)
+
+
+def _add_key_provider_routes(
+    api: APIRouter,
+    provider: str,
+    guarded: list[Any],
+    run_setup: Callable[..., Any],
+    provider_setup: ProviderSetupController,
+) -> None:
+    async def save_key(request: Request) -> dict[str, Any]:
+        payload = await _read_provider_request(request, "an api_key text field")
+        return await run_setup(provider_setup.save_key, provider, payload.get("api_key"))
+
+    async def remove_key() -> dict[str, Any]:
+        return await run_setup(provider_setup.remove_key, provider)
+
+    path = f"/api/providers/{provider}"
+    api.add_api_route(path, save_key, methods=["POST"], dependencies=guarded, name=f"save_{provider}_key")
+    api.add_api_route(path, remove_key, methods=["DELETE"], dependencies=guarded, name=f"remove_{provider}_key")
 
 
 def _mount_static_frontend(app: FastAPI, static_dir: str | Path | None) -> None:

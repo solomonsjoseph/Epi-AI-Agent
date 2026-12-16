@@ -20,6 +20,7 @@ from utils.env_loader import (
     load_app_environment,
     persist_local_env_values,
     remove_local_env_values,
+    remove_saved_env_values,
 )
 from utils.model_availability import (
     ModelAvailability,
@@ -32,21 +33,26 @@ from utils.model_availability import (
     setup_required_availability,
 )
 from utils.model_runtime_profiles import (
-    ENABLED_CUSTOM_ENDPOINTS_ENV,
     ModelRuntimeProfile,
     OPENROUTER_BASE_URL,
     PROVIDER_API_KEY_ENVS,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_OPENROUTER,
     enabled_custom_endpoint_ids,
-    load_compatible_model_profiles,
     load_custom_endpoint_entries,
 )
 from utils.provider_setup import (
+    COMPATIBLE_ENDPOINTS_HINT,
+    OPENROUTER_MODELS_HINT,
     ProviderSetupError,
+    compatible_endpoint_options,
+    discover_compatible_endpoint_profiles,
+    enable_compatible_endpoint,
     normalize_secret_input,
     remove_bedrock,
+    remove_provider_key,
     verify_and_save_bedrock,
+    verify_and_save_provider_key,
     web_setup_available,
 )
 from utils.provider_startup import (
@@ -181,12 +187,19 @@ def _prompt_verified_builtin_key(
         if not candidate:
             return False
         try:
-            _verify_endpoint(endpoint, candidate, verifier)
-        except ProviderCredentialError as error:
+            verify_and_save_provider_key(
+                endpoint.provider,
+                candidate,
+                project_root=project_root,
+                environ=environ,
+                verifier=verifier,
+                persist=persist,
+                base_url=endpoint.base_url,
+                api_key_env=endpoint.api_key_env,
+            )
+        except ProviderSetupError as error:
             output_fn(f"{label} API key validation failed: {error}")
             continue
-        environ[endpoint.api_key_env] = candidate
-        persist(project_root, {endpoint.api_key_env: candidate})
         output_fn(f"{label} API key verified and saved to .env.")
         return True
 
@@ -202,16 +215,12 @@ def _configure_provider_menu(
     output_fn: Callable[[str], None],
     force: bool,
     bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
+    remove: Callable[[str | Path, set[str]], None] = remove_saved_env_values,
 ) -> bool:
     """Run the terminal provider menu; return True to finish setup in the browser."""
     offer_web_setup = not force and web_setup_available(environ)
     while True:
         profiles = registered_model_profiles(environ)
-        discovery_endpoints = load_custom_endpoint_entries(environ=environ)
-        has_custom = any(
-            profile.provider == PROVIDER_OPENAI_COMPATIBLE
-            for profile in profiles.values()
-        ) or bool(discovery_endpoints)
         has_openrouter = any(
             profile.provider == PROVIDER_OPENROUTER
             for profile in profiles.values()
@@ -311,28 +320,16 @@ def _configure_provider_menu(
                 )
             if configured_any:
                 if PROVIDER_OPENROUTER in providers and not has_openrouter:
-                    output_fn(
-                        "No OpenRouter models are registered. Copy "
-                        "config/custom_models.example.json to "
-                        "config/custom_models.json and list the OpenRouter "
-                        "models to enable."
-                    )
+                    output_fn(OPENROUTER_MODELS_HINT)
                 return False
             continue
         if selection == "4":
-            if has_custom:
-                custom_options = {
-                    profile.custom_endpoint_id: profile.base_label
-                    for profile in profiles.values()
-                    if profile.provider == PROVIDER_OPENAI_COMPATIBLE
-                    and profile.custom_endpoint_id
-                }
-                custom_options.update(
-                    {
-                        endpoint_id: entry.label or endpoint_id
-                        for endpoint_id, entry in discovery_endpoints.items()
-                    }
-                )
+            try:
+                custom_options = compatible_endpoint_options(environ)
+            except ProviderSetupError as error:
+                output_fn(f"Compatible endpoint setup failed: {error}")
+                continue
+            if custom_options:
                 endpoint_ids = tuple(custom_options)
                 selected_endpoint = endpoint_ids[0]
                 if len(endpoint_ids) > 1:
@@ -359,25 +356,31 @@ def _configure_provider_menu(
                         raise StartupConfigurationError(
                             "Compatible endpoint setup was cancelled."
                         ) from error
-                configured = selected_endpoint
-                environ[ENABLED_CUSTOM_ENDPOINTS_ENV] = configured
-                persist(
-                    project_root,
-                    {ENABLED_CUSTOM_ENDPOINTS_ENV: configured},
-                )
+                try:
+                    enable_compatible_endpoint(
+                        selected_endpoint,
+                        project_root=project_root,
+                        environ=environ,
+                        persist=persist,
+                    )
+                except ProviderSetupError as error:
+                    output_fn(f"Compatible endpoint setup failed: {error}")
+                    continue
                 return False
-            output_fn(
-                "No compatible models are registered. Copy "
-                "config/custom_models.example.json to "
-                "config/custom_models.json, edit the endpoint, and retry."
-            )
+            output_fn(COMPATIBLE_ENDPOINTS_HINT)
             continue
         if force and selection in {"5", "6", "7"}:
-            key = PROVIDER_API_KEY_ENVS[
-                {"5": "openai", "6": "anthropic", "7": PROVIDER_OPENROUTER}[selection]
-            ]
-            environ.pop(key, None)
-            remove_local_env_values(project_root, {key})
+            provider = {"5": "openai", "6": "anthropic", "7": PROVIDER_OPENROUTER}[selection]
+            try:
+                remove_provider_key(
+                    provider,
+                    project_root=project_root,
+                    environ=environ,
+                    remove=remove,
+                )
+            except ProviderSetupError as error:
+                output_fn(f"{_provider_label(provider)} removal failed: {error}")
+                continue
             return False
         if force and selection == "8":
             return False
@@ -457,18 +460,8 @@ def configure_and_verify_providers(
             )
             continue
         try:
-            remote_models = tuple(discoverer(key, base_url=entry.base_url))
-            served_model_ids = tuple(
-                str(getattr(value, "model_id", value) or "").strip()
-                for value in remote_models
-            )
-            compatible_model_profiles = load_compatible_model_profiles(
-                environ=environ,
-                model_ids=served_model_ids,
-            )
-            endpoint_profiles = entry.profiles_for(
-                remote_models,
-                model_profiles=compatible_model_profiles,
+            endpoint_profiles = discover_compatible_endpoint_profiles(
+                entry, environ, discoverer
             )
         except (ProviderCredentialError, ValueError) as error:
             output_fn(
@@ -815,7 +808,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print(f"Epidemiology Research Agent: http://{args.host}:{args.port}")
     if model_availability.setup_required:
-        print("No AI provider is ready yet: open the address above to paste your Amazon Bedrock key.")
+        print("No AI provider is ready yet: open the address above to add an API key.")
     uvicorn.run(
         application,
         host=args.host,

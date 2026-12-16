@@ -463,20 +463,49 @@ export interface ApiThreadState {
   embedding_startup_status: EmbeddingStartupStatus;
 }
 
+// Where the value in use comes from: this app's .env ("saved"), or the shell
+// or config/app.env ("environment", read-only here).
+export type KeySource = "saved" | "environment" | "not_set";
+export type ProviderState = "working" | "not_working" | "not_set";
+export type KeyProvider = "openai" | "anthropic" | "openrouter";
+
 export interface BedrockKeyStatus {
   configured: boolean;
   region: string | null;
-  state: "working" | "not_working" | "not_set";
+  state: ProviderState;
+  source: KeySource;
+}
+
+export interface KeyProviderStatus {
+  configured: boolean;
+  state: ProviderState;
+  source: KeySource;
+  hint?: string | null;
+}
+
+export interface CompatibleEndpointStatus {
+  id: string;
+  label: string;
+  enabled: boolean;
+  state: ProviderState;
+}
+
+export interface CompatibleStatus {
+  source: KeySource;
+  endpoints: CompatibleEndpointStatus[];
+  hint: string | null;
 }
 
 export interface ProviderStatus {
   setup_required: boolean;
   web_setup_available: boolean;
   bedrock: BedrockKeyStatus;
+  providers: Record<KeyProvider, KeyProviderStatus>;
+  compatible: CompatibleStatus;
 }
 
 export interface ProviderErrorDetail {
   code: string;
-  field: "api_key" | "region" | null;
+  field: "api_key" | "region" | "endpoint_id" | null;
   message: string;
 }

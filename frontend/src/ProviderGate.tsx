@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { ApiClient } from "./apiClient";
-import ProviderKeyForm, { providerErrorDetail } from "./ProviderKeyForm";
+import { providerErrorDetail } from "./ProviderKeyForm";
+import ProviderSettings from "./ProviderSettings";
+import type { ProviderApi } from "./ProviderSettings";
+import SidebarUserMenu from "./SidebarUserMenu";
 import type { ProviderStatus } from "./types";
-
-type ProviderApi = Pick<
-  ApiClient,
-  "getProviderStatus" | "saveBedrockKey" | "removeBedrockKey"
->;
 
 interface Props {
   apiClient: ProviderApi;
-  // Renders the app once and keeps it mounted. providerButton opens the key
-  // dialog; providerVersion goes up after each key change so the app reloads
-  // its model list without losing a draft or an open conversation.
-  renderApp: (providerButton: ReactNode, providerVersion: number) => ReactNode;
+  // Renders the app once and keeps it mounted. sidebarFooter is the user menu
+  // that opens the API key dialog; providerVersion goes up after each change
+  // so the app reloads its model list without losing a draft or a conversation.
+  renderApp: (sidebarFooter: ReactNode, providerVersion: number) => ReactNode;
 }
 
 function SetupPage({
@@ -29,25 +26,16 @@ function SetupPage({
   return (
     <main className="provider-setup-page">
       <section className="provider-setup-card" aria-labelledby="provider-setup-title">
-        <h1 id="provider-setup-title">Connect Amazon Bedrock</h1>
+        <h1 id="provider-setup-title">Connect an AI provider</h1>
         {status.web_setup_available ? (
-          <>
-            <p>
-              No AI model is ready yet. Paste your Amazon Bedrock API key and choose its region.
-              The app checks the key before saving it.
-            </p>
-            <ProviderKeyForm
-              onChanged={onChanged}
-              onSave={(apiKey, region) => apiClient.saveBedrockKey(apiKey, region)}
-              status={status}
-            />
-          </>
-        ) : (
           <p>
-            No AI model is ready yet. This app runs in a container, so set BEDROCK_API_KEY and
-            BEDROCK_REGION in the container environment, then restart it.
+            No AI model is ready yet. Add an API key for one provider below. The app checks each
+            key before saving it.
           </p>
+        ) : (
+          <p>No AI model is ready yet.</p>
         )}
+        <ProviderSettings api={apiClient} onChanged={onChanged} status={status} />
       </section>
     </main>
   );
@@ -83,6 +71,8 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
     const dialog = dialogRef.current;
     if (isDialogOpen && dialog && !dialog.open) {
       dialog.showModal();
+      // Move focus into the dialog: its first control.
+      dialog.querySelector<HTMLElement>("button:not([disabled]), input, select")?.focus();
     }
   }, [isDialogOpen]);
 
@@ -140,23 +130,19 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
     return <SetupPage apiClient={apiClient} onChanged={changed} status={status} />;
   }
 
-  const providerButton = status.web_setup_available ? (
-    <button
-      className="provider-key-button"
-      onClick={() => {
+  const sidebarFooter = (
+    <SidebarUserMenu
+      buttonRef={triggerRef}
+      onAddApiKey={() => {
         setNotice(null);
         setIsDialogOpen(true);
       }}
-      ref={triggerRef}
-      type="button"
-    >
-      {status.bedrock.configured ? "Bedrock key: saved" : "Bedrock key: not set"}
-    </button>
-  ) : null;
+    />
+  );
 
   return (
     <>
-      {renderApp(providerButton, providerVersion)}
+      {renderApp(sidebarFooter, providerVersion)}
       {notice ? (
         <div className="provider-key-notice">
           <p role={notice.kind}>{notice.text}</p>
@@ -171,21 +157,14 @@ export default function ProviderGate({ apiClient, renderApp }: Props) {
         onClose={dialogClosed}
         ref={dialogRef}
       >
-        <h1 id={titleId}>Amazon Bedrock key</h1>
-        {/* The form only exists while the dialog is open, so a typed key is
+        <h1 id={titleId}>API keys</h1>
+        {/* The list only exists while the dialog is open, so a typed key is
             dropped from memory when the dialog closes. */}
         {isDialogOpen ? (
-          <ProviderKeyForm
+          <ProviderSettings
+            api={apiClient}
             onChanged={changed}
-            onRemove={() =>
-              reportIfClosed(apiClient.removeBedrockKey(), "The saved Amazon Bedrock key was removed.")
-            }
-            onSave={(apiKey, region) =>
-              reportIfClosed(
-                apiClient.saveBedrockKey(apiKey, region),
-                "The Amazon Bedrock key was checked and saved. The model list is updated.",
-              )
-            }
+            report={reportIfClosed}
             status={status}
           />
         ) : null}

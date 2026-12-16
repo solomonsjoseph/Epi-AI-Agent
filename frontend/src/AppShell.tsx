@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 
 const DEFAULT_SIDEBAR_WIDTH = 300;
@@ -27,6 +27,16 @@ interface Props {
   conversation: ReactNode;
   input: ReactNode;
   headerAction?: ReactNode;
+  // Pinned to the bottom of the sidebar, below the scrolling content.
+  sidebarFooter?: ReactNode;
+}
+
+function BurgerIcon() {
+  return (
+    <svg aria-hidden="true" className="sidebar-toggle-icon" focusable="false" viewBox="0 0 20 20">
+      <path d="M3 5h14M3 10h14M3 15h14" />
+    </svg>
+  );
 }
 
 export default function AppShell({
@@ -34,8 +44,11 @@ export default function AppShell({
   conversation,
   input,
   headerAction,
+  sidebarFooter,
 }: Props) {
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const contentId = useId();
+  const footerId = useId();
   const [sidebarWidth, setSidebarWidth] = useState(loadSidebarWidth);
   const shellClassName = isSidebarCollapsed
     ? "report-app-shell sidebar-collapsed"
@@ -67,19 +80,26 @@ export default function AppShell({
       style={{ "--sidebar-width": `${sidebarWidth}px` } as CSSProperties}
     >
       <aside className="report-sidebar" aria-label="Saved conversations and tools">
+        {/* Disclosure button: one stable name, the state is aria-expanded. */}
         <button
-          aria-label={
-            isSidebarCollapsed ? "Show sidebar" : "Hide sidebar"
-          }
+          aria-controls={sidebarFooter ? `${contentId} ${footerId}` : contentId}
+          aria-expanded={!isSidebarCollapsed}
+          aria-label="Sidebar"
           className="sidebar-toggle"
           onClick={() => setIsSidebarCollapsed((current) => !current)}
+          title={isSidebarCollapsed ? "Show sidebar" : "Hide sidebar"}
           type="button"
         >
-          {isSidebarCollapsed ? ">>" : "<<"}
+          <BurgerIcon />
         </button>
-        <div className="report-sidebar-content" hidden={isSidebarCollapsed}>
+        <div className="report-sidebar-content" hidden={isSidebarCollapsed} id={contentId}>
           {sidebar}
         </div>
+        {sidebarFooter ? (
+          <div className="report-sidebar-footer" hidden={isSidebarCollapsed} id={footerId}>
+            {sidebarFooter}
+          </div>
+        ) : null}
       </aside>
       <div
         aria-label="Resize sidebar"

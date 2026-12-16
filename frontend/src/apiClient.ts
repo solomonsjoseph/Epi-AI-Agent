@@ -10,6 +10,7 @@ import type {
   RuntimeOptions,
   RuntimeSettings,
   ConversationSummary,
+  KeyProvider,
   ProviderStatus,
   TablePreview,
 } from "./types";
@@ -478,6 +479,47 @@ export async function removeBedrockKey(
   );
 }
 
+// The key travels only in this POST body, never in a URL or header.
+export async function saveProviderKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  provider: KeyProvider,
+  apiKey: string,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, `/api/providers/${provider}`),
+      jsonPostInit({ api_key: apiKey }),
+    ),
+  );
+}
+
+export async function removeProviderKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  provider: KeyProvider,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(apiUrl(apiBase, `/api/providers/${provider}`), {
+      method: "DELETE",
+    }),
+  );
+}
+
+export async function setCompatibleEndpoint(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  endpointId: string,
+  enabled: boolean,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, `/api/providers/compatible/${enabled ? "enable" : "disable"}`),
+      jsonPostInit({ endpoint_id: endpointId }),
+    ),
+  );
+}
+
 export function createApiClient({
   apiBase = "",
   fetchImpl = fetch,
@@ -523,6 +565,15 @@ export function createApiClient({
     },
     removeBedrockKey() {
       return removeBedrockKey(localFetch, apiBase);
+    },
+    saveProviderKey(provider: KeyProvider, apiKey: string) {
+      return saveProviderKey(localFetch, apiBase, provider, apiKey);
+    },
+    removeProviderKey(provider: KeyProvider) {
+      return removeProviderKey(localFetch, apiBase, provider);
+    },
+    setCompatibleEndpoint(endpointId: string, enabled: boolean) {
+      return setCompatibleEndpoint(localFetch, apiBase, endpointId, enabled);
     },
     resetThread(threadId: string) {
       return resetThread(localFetch, apiBase, threadId);

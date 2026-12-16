@@ -31,7 +31,8 @@ import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 interface Props {
   apiClient: ApiClient;
   loadConversationHistory?: boolean;
-  headerExtra?: ReactNode;
+  // Bottom of the sidebar: the user menu that opens the API key dialog.
+  sidebarFooter?: ReactNode;
   // Goes up when the provider key changes; the model list is then reloaded.
   providerVersion?: number;
 }
@@ -155,7 +156,7 @@ function ActivityMessage({ detail, steps, title }: ActivityMessageProps) {
 export default function App({
   apiClient,
   loadConversationHistory = true,
-  headerExtra,
+  sidebarFooter,
   providerVersion = 0,
 }: Props) {
   const createThreadPromiseRef = useRef<Promise<string> | null>(null);
@@ -1163,7 +1164,6 @@ export default function App({
     <AppShell
       headerAction={
         <div className="report-header-actions">
-          {headerExtra}
           <button
             className="new-conversation-button"
             disabled={isConversationTransitionBusy}
@@ -1174,6 +1174,7 @@ export default function App({
           </button>
         </div>
       }
+      sidebarFooter={sidebarFooter}
       sidebar={
         <div className="settings-panel">
           <ConversationHistory

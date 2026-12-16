@@ -38,6 +38,7 @@ from graph.builder import build_graph
 from llm_vllm import build_chat_llm, build_openai_llm, resolve_provider_api_key
 from study_package.registry import discover_studies
 from utils.env_loader import PROJECT_ROOT, load_app_environment
+from utils.provider_setup import CompatibleDiscoverer, CredentialVerifier
 from utils.model_availability import (
     ModelAvailability,
     model_availability_from_configured_credentials,
@@ -173,6 +174,8 @@ def build_application(
     model_availability: ModelAvailability | None = None,
     project_root: str | os.PathLike[str] = PROJECT_ROOT,
     bedrock_discoverer: BedrockDiscoverer | None = None,
+    provider_verifier: CredentialVerifier | None = None,
+    compatible_discoverer: CompatibleDiscoverer | None = None,
 ) -> FastAPI:
     """Build one fully configured application from startup-time settings.
 
@@ -352,6 +355,8 @@ def build_application(
         project_root=project_root,
         apply=apply_catalog,
         discoverer=bedrock_discoverer,
+        verifier=provider_verifier,
+        compatible_discoverer=compatible_discoverer,
     )
     application = create_app(
         runtime=report_runtime,
