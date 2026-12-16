@@ -82,6 +82,17 @@ function checkKey(value: string, label: string): string | null {
   return null;
 }
 
+// The server ends a public message with " Error: CODE"; every error line here
+// already starts with "Error:", so the code suffix is dropped from the text.
+// The code itself stays in ProviderErrorDetail.code.
+const CODE_SUFFIX = /\s*Error: [A-Z][A-Z0-9_]*\.?\s*$/;
+
+function withoutCodeSuffix(message: string): string {
+  const stripped = message.replace(CODE_SUFFIX, "");
+  // A message that was only a code keeps it, so the line is never empty.
+  return stripped || message;
+}
+
 export function providerErrorDetail(error: unknown): ProviderErrorDetail {
   if (error instanceof ApiError) {
     const detail = error.detail;
@@ -94,7 +105,7 @@ export function providerErrorDetail(error: unknown): ProviderErrorDetail {
       return {
         code: typeof code === "string" ? code : "REQUEST_FAILED",
         field: field === "api_key" || field === "region" || field === "endpoint_id" ? field : null,
-        message,
+        message: withoutCodeSuffix(message),
       };
     }
     return {
