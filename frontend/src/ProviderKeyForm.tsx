@@ -330,14 +330,15 @@ export default function ProviderKeyForm({ provider, status, onSave, onChanged }:
           Error: {formError}
         </p>
       ) : null}
-      <p className="provider-key-progress" role="status">
-        {progress}
-      </p>
-
       <div className="provider-key-actions">
         <button className="provider-key-save" disabled={isWorking} type="submit">
           Check and save key
         </button>
+        {/* Beside the button, not a form row of its own: an empty row would
+            leave a gap above the button. Always mounted, so it is announced. */}
+        <p className="provider-key-progress" role="status">
+          {progress}
+        </p>
       </div>
     </form>
   );
