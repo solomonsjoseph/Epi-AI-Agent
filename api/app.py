@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 import os
 from pathlib import Path
 
@@ -18,6 +18,7 @@ from api.deployment import (
     static_dir,
     study_root,
 )
+from api.provider_setup import BedrockDiscoverer, ProviderSetupController
 from api.runtime import GraphBuildContext, ReportAgentApiRuntime, RuntimeSettings
 from api.schemas import RuntimeCapabilities, RuntimeCapability
 from api.server import create_app
@@ -36,7 +37,9 @@ from epi_agent.runtimes.python import LocalPythonRuntime
 from graph.builder import build_graph
 from llm_vllm import build_chat_llm, build_openai_llm, resolve_provider_api_key
 from study_package.registry import discover_studies
-from utils.env_loader import load_app_environment
+from utils.env_loader import PROJECT_ROOT, load_app_environment
+from utils.keychain_store import KeyStoreChoice, open_key_store
+from utils.provider_setup import CompatibleDiscoverer, CredentialVerifier
 from utils.model_availability import (
     ModelAvailability,
     model_availability_from_configured_credentials,
@@ -160,27 +163,44 @@ def _capability(
     )
 
 
+def _default_timeout_seconds(catalog: ModelAvailability) -> float | None:
+    if catalog.setup_required:
+        return None
+    return catalog.registered_profiles[catalog.default_model_id].workflow_timeout_seconds
+
+
 def build_application(
     *,
-    environ: Mapping[str, str] | None = None,
+    environ: MutableMapping[str, str] | None = None,
     model_availability: ModelAvailability | None = None,
+    project_root: str | os.PathLike[str] = PROJECT_ROOT,
+    bedrock_discoverer: BedrockDiscoverer | None = None,
+    provider_verifier: CredentialVerifier | None = None,
+    compatible_discoverer: CompatibleDiscoverer | None = None,
+    key_store: KeyStoreChoice | None = None,
 ) -> FastAPI:
-    """Build one fully configured application from startup-time settings."""
-    if environ is None:
-        load_app_environment()
-        environ = os.environ
+    """Build one fully configured application from startup-time settings.
 
-    catalog = model_availability or model_availability_from_configured_credentials(
+    A setup-required ``model_availability`` (no usable model) starts the app
+    with no models so the browser can show the provider key screen.
+
+    ``key_store`` is the store run_fastapi picked at startup. Without it, an
+    app that loads its own environment picks one the same way; a caller that
+    passes ``environ`` gets the protected file.
+    """
+    if environ is None:
+        shell_names = load_app_environment()
+        environ = os.environ
+        if key_store is None:
+            key_store = open_key_store(project_root, environ, shell_names)
+
+    initial_catalog = model_availability or model_availability_from_configured_credentials(
         environ
     )
-    model_name = catalog.default_model_id
-    allowed_models = catalog.available_model_ids
-    title_model = catalog.title_model_id
     max_iterations = configured_epi_agent_max_iterations(environ)
-    default_profile = catalog.registered_profiles[model_name]
-    _provider_key(default_profile, environ)
-    title_profile = catalog.registered_profiles[title_model]
-    _provider_key(title_profile, environ)
+    if not initial_catalog.setup_required:
+        _provider_key(initial_catalog.registered_profiles[initial_catalog.default_model_id], environ)
+        _provider_key(initial_catalog.registered_profiles[initial_catalog.title_model_id], environ)
 
     runtime_root_path = (
         Path(environ["REPORT_AGENT_RUNTIME_ROOT"])
@@ -230,7 +250,10 @@ def build_application(
             studies,
             embedding_route=embedding_route,
         )
-        profile = catalog.registered_profiles[settings.model_name]
+        # Read the runtime's catalog snapshot, never the provider controller's
+        # copy: this runs under the runtime lock the catalog swaps under, so
+        # the profile comes from the catalog the graph is tagged with.
+        profile = report_runtime.model_catalog().registered_models[settings.model_name]
         llm_builder = (
             build_openai_llm
             if profile.provider == "openai"
@@ -262,32 +285,41 @@ def build_application(
         )
 
     runtime_settings = {
-        "model_name": model_name,
+        "model_name": initial_catalog.default_model_id,
         "temperature": DEFAULT_TEMPERATURE,
         "top_p": DEFAULT_TOP_P,
         "max_steps": DEFAULT_MAX_AUTO_STEPS,
-        "timeout_seconds": default_profile.workflow_timeout_seconds,
+        "timeout_seconds": _default_timeout_seconds(initial_catalog),
         "db_rag_embedding_model": db_rag_embedding_model,
         "db_rag_reranker_model": resolve_db_rag_reranker_model() or "disabled",
     }
     history_store = _history_store(db_path)
+
+    def title_generator(_settings: RuntimeSettings, _provider_api_key: str) -> ConversationTitleGenerator | None:
+        # One snapshot for the title model and its profile. A key removal can
+        # leave no title model while a send is finishing: then skip the title.
+        catalog = report_runtime.model_catalog()
+        title_profile = catalog.registered_models.get(catalog.title_model_name)
+        if title_profile is None:
+            return None
+        return ConversationTitleGenerator(
+            build_chat_llm(
+                model_name=catalog.title_model_name,
+                profile=title_profile,
+                api_key=_provider_key(title_profile, environ),
+            )
+        )
+
     report_runtime = ReportAgentApiRuntime(
         graph_factory=graph_factory,
         default_runtime_settings=runtime_settings,
-        models=list(allowed_models),
-        registered_models=catalog.registered_profiles,
+        models=list(initial_catalog.available_model_ids),
+        registered_models=initial_catalog.registered_profiles,
         runtime_root=runtime_root_path,
         checkpoint_path=db_path,
         history_store=history_store,
-        title_generator_factory=lambda _settings, _provider_api_key: (
-            ConversationTitleGenerator(
-                build_chat_llm(
-                    model_name=title_model,
-                    profile=title_profile,
-                    api_key=_provider_key(title_profile, environ),
-                )
-            )
-        ),
+        title_generator_factory=title_generator,
+        title_model_name=initial_catalog.title_model_id,
         capabilities=RuntimeCapabilities(
             python_execution=RuntimeCapability(
                 status="available",
@@ -315,10 +347,31 @@ def build_application(
         activity_store=activity_store,
     )
 
+
+    def apply_catalog(catalog: ModelAvailability) -> None:
+        report_runtime.replace_model_catalog(
+            models=catalog.available_model_ids,
+            registered_models=catalog.registered_profiles,
+            default_model_name=catalog.default_model_id,
+            default_timeout_seconds=_default_timeout_seconds(catalog),
+            title_model_name=catalog.title_model_id,
+        )
+
+    provider_setup = ProviderSetupController(
+        availability=initial_catalog,
+        environ=environ,
+        project_root=project_root,
+        apply=apply_catalog,
+        discoverer=bedrock_discoverer,
+        verifier=provider_verifier,
+        compatible_discoverer=compatible_discoverer,
+        key_store=key_store,
+    )
     application = create_app(
         runtime=report_runtime,
         provider_api_key="local-environment",
         static_dir=selected_static_dir,
+        provider_setup=provider_setup,
     )
     application.state.report_agent_runtime = report_runtime
     return application

@@ -36,6 +36,21 @@ class ModelAvailability:
     default_model_id: str
     title_model_id: str
 
+    @property
+    def setup_required(self) -> bool:
+        """No model is usable yet: the web key screen is the next step."""
+        return not self.available_model_ids
+
+
+def setup_required_availability(environ: Mapping[str, str]) -> ModelAvailability:
+    """A catalog with no usable model, used while waiting for a provider key."""
+    return ModelAvailability(
+        registered_profiles=registered_model_profiles(environ),
+        available_model_ids=(),
+        default_model_id="",
+        title_model_id="",
+    )
+
 
 def registered_model_profiles(
     environ: Mapping[str, str],
@@ -152,6 +167,34 @@ def build_model_availability(
     )
 
 
+def replace_provider_models(
+    current: ModelAvailability,
+    environ: Mapping[str, str],
+    provider: str,
+    profiles: Mapping[str, ModelRuntimeProfile],
+) -> ModelAvailability:
+    """Swap one provider's verified models, keeping every other verified provider.
+
+    ``profiles`` are the provider's freshly discovered models; pass an empty
+    mapping to drop the provider. With nothing left the catalog is setup-required.
+    Raises ValueError like build_model_availability when no automatic model exists.
+    """
+    kept = {
+        model_id: profile
+        for model_id, profile in current.registered_profiles.items()
+        if profile.provider != provider
+    }
+    verified = {
+        profile_endpoint(current.registered_profiles[model_id])
+        for model_id in current.available_model_ids
+        if current.registered_profiles[model_id].provider != provider
+    }
+    verified.update(profile_endpoint(profile) for profile in profiles.values())
+    if not verified:
+        return setup_required_availability(environ)
+    return build_model_availability(environ, verified, {**kept, **profiles})
+
+
 def model_availability_from_configured_credentials(
     environ: Mapping[str, str],
 ) -> ModelAvailability:
@@ -198,4 +241,6 @@ __all__ = [
     "model_availability_from_configured_credentials",
     "profile_endpoint",
     "registered_model_profiles",
+    "replace_provider_models",
+    "setup_required_availability",
 ]

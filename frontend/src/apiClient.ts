@@ -12,6 +12,8 @@ import type {
   RuntimeOptions,
   RuntimeSettings,
   ConversationSummary,
+  KeyProvider,
+  ProviderStatus,
   TablePreview,
 } from "./types";
 
@@ -514,6 +516,98 @@ async function fetchThreadExportBlob(
   return fetchBlob(fetchImpl, threadExportUrl(apiBase, threadId));
 }
 
+export async function getProviderStatus(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(apiUrl(apiBase, "/api/providers/status")),
+  );
+}
+
+// The key travels only in this POST body, never in a URL or header.
+export async function saveBedrockKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  apiKey: string,
+  region: string,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, "/api/providers/bedrock"),
+      jsonPostInit({ api_key: apiKey, region }),
+    ),
+  );
+}
+
+export async function removeBedrockKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(apiUrl(apiBase, "/api/providers/bedrock"), {
+      method: "DELETE",
+    }),
+  );
+}
+
+// The key travels only in this POST body, never in a URL or header.
+export async function saveProviderKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  provider: KeyProvider,
+  apiKey: string,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, `/api/providers/${provider}`),
+      jsonPostInit({ api_key: apiKey }),
+    ),
+  );
+}
+
+export async function removeProviderKey(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  provider: KeyProvider,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(apiUrl(apiBase, `/api/providers/${provider}`), {
+      method: "DELETE",
+    }),
+  );
+}
+
+// Moves a key the app keeps in the protected file into the keychain. The body
+// is an empty JSON object: the server needs JSON, which a foreign page cannot
+// send without a preflight.
+export async function moveKeyToKeychain(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  provider: KeyProvider | "bedrock",
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, `/api/providers/${provider}/move-to-keychain`),
+      jsonPostInit({}),
+    ),
+  );
+}
+
+export async function setCompatibleEndpoint(
+  fetchImpl: FetchImpl = fetch,
+  apiBase = "",
+  endpointId: string,
+  enabled: boolean,
+): Promise<ProviderStatus> {
+  return parseJsonResponse<ProviderStatus>(
+    await fetchImpl(
+      apiUrl(apiBase, `/api/providers/compatible/${enabled ? "enable" : "disable"}`),
+      jsonPostInit({ endpoint_id: endpointId }),
+    ),
+  );
+}
+
 export function createApiClient({
   apiBase = "",
   fetchImpl = fetch,
@@ -550,6 +644,27 @@ export function createApiClient({
     },
     getRuntimeOptions() {
       return getRuntimeOptions(localFetch, apiBase);
+    },
+    getProviderStatus() {
+      return getProviderStatus(localFetch, apiBase);
+    },
+    saveBedrockKey(apiKey: string, region: string) {
+      return saveBedrockKey(localFetch, apiBase, apiKey, region);
+    },
+    removeBedrockKey() {
+      return removeBedrockKey(localFetch, apiBase);
+    },
+    saveProviderKey(provider: KeyProvider, apiKey: string) {
+      return saveProviderKey(localFetch, apiBase, provider, apiKey);
+    },
+    removeProviderKey(provider: KeyProvider) {
+      return removeProviderKey(localFetch, apiBase, provider);
+    },
+    moveKeyToKeychain(provider: KeyProvider | "bedrock") {
+      return moveKeyToKeychain(localFetch, apiBase, provider);
+    },
+    setCompatibleEndpoint(endpointId: string, enabled: boolean) {
+      return setCompatibleEndpoint(localFetch, apiBase, endpointId, enabled);
     },
     resetThread(threadId: string) {
       return resetThread(localFetch, apiBase, threadId);

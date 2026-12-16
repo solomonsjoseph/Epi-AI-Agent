@@ -3,12 +3,14 @@ from __future__ import annotations
 import argparse
 import getpass
 import ipaddress
+import logging
 import os
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, MutableMapping, Sequence
 from pathlib import Path
+from typing import TextIO
 
 from api.deployment import (
     native_checkpoint_db_path,
@@ -29,22 +31,39 @@ from utils.model_availability import (
     model_availability_from_configured_credentials,
     profile_endpoint,
     registered_model_profiles,
+    setup_required_availability,
 )
 from utils.model_runtime_profiles import (
-    ENABLED_CUSTOM_ENDPOINTS_ENV,
     ModelRuntimeProfile,
     OPENROUTER_BASE_URL,
     PROVIDER_API_KEY_ENVS,
     PROVIDER_OPENAI_COMPATIBLE,
     PROVIDER_OPENROUTER,
     enabled_custom_endpoint_ids,
-    load_compatible_model_profiles,
     load_custom_endpoint_entries,
+)
+from utils.keychain_store import open_key_store
+from utils.provider_setup import (
+    COMPATIBLE_ENDPOINTS_HINT,
+    KEY_STORE_MODE_ENV,
+    DotenvKeyStore,
+    KeyStore,
+    OPENROUTER_MODELS_HINT,
+    ProviderSetupError,
+    compatible_endpoint_options,
+    discover_compatible_endpoint_profiles,
+    enable_compatible_endpoint,
+    keys_from_environment,
+    normalize_secret_input,
+    remove_bedrock,
+    remove_provider_key,
+    verify_and_save_bedrock,
+    verify_and_save_provider_key,
+    web_setup_available,
 )
 from utils.provider_startup import (
     ProviderCredentialError,
     discover_openai_compatible_models,
-    verify_active_provider,
     verify_provider_credential,
 )
 
@@ -68,6 +87,21 @@ _GUARDED_PYTHON_WARNING = (
 
 class StartupConfigurationError(RuntimeError):
     """A startup problem the participant can correct without a traceback."""
+
+
+_KEYS_FROM_ENVIRONMENT_MESSAGE = (
+    f"{KEY_STORE_MODE_ENV}=env: keys come from the environment, so this app does not "
+    "save them. Set OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, or "
+    "BEDROCK_API_KEY and BEDROCK_REGION in the environment, then restart."
+)
+
+
+def _keys_only_from_environment(environ: Mapping[str, str]) -> bool:
+    """REPORT_AGENT_KEY_STORE=env: the terminal menu never saves a key.
+
+    A container without the setting keeps its terminal menu, as before.
+    """
+    return str(environ.get(KEY_STORE_MODE_ENV, "") or "").strip().lower() == "env"
 
 
 def ensure_guarded_python_acknowledgement(
@@ -104,28 +138,40 @@ def ensure_guarded_python_acknowledgement(
     persist_fn(project_root, {GUARDED_PYTHON_ACK_ENV: "1"})
 
 
+SETUP_LOGGER_NAME = "utils.provider_setup"
+
+
+def show_provider_setup_log_lines(stream: TextIO | None = None) -> None:
+    """Print the key change lines (provider and action, never the key) at INFO.
+
+    The app has no logging configuration, so without this the INFO lines of
+    utils.provider_setup are dropped. Nothing happens if that logger already
+    has a handler, so a later logging setup is never doubled.
+    """
+    logger = logging.getLogger(SETUP_LOGGER_NAME)
+    if logger.handlers:
+        return
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
 def load_startup_environment(
     *,
     project_root: str | Path = PROJECT_ROOT,
     environ: Mapping[str, str] = os.environ,
-) -> None:
-    load_app_environment(
+) -> frozenset[str]:
+    """Load config/app.env and .env; return the names the shell set.
+
+    Natively, inherited *_API_KEY values are dropped so only the app's own
+    key store supplies keys. In a container or with REPORT_AGENT_KEY_STORE=env
+    the platform injects the keys, so they are kept.
+    """
+    return load_app_environment(
         project_root,
-        local_api_keys_only=(
-            environ.get("REPORT_AGENT_CONTAINER", "").strip() != "1"
-        ),
+        local_api_keys_only=not keys_from_environment(environ),
     )
-
-
-def normalize_secret_input(value: str) -> str:
-    normalized = str(value or "").strip()
-    if (
-        len(normalized) >= 2
-        and normalized[0] == normalized[-1]
-        and normalized[0] in {"'", '"'}
-    ):
-        return normalized[1:-1].strip()
-    return normalized
 
 
 def _provider_label(provider: str) -> str:
@@ -161,11 +207,10 @@ def _verify_endpoint(
 def _prompt_verified_builtin_key(
     endpoint: ProviderEndpoint,
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
     getpass_fn: Callable[[str], str],
     verifier: Callable[..., None],
-    persist: Callable[[str | Path, dict[str, str]], None],
     output_fn: Callable[[str], None],
 ) -> bool:
     label = _provider_label(endpoint.provider)
@@ -184,34 +229,37 @@ def _prompt_verified_builtin_key(
         if not candidate:
             return False
         try:
-            _verify_endpoint(endpoint, candidate, verifier)
-        except ProviderCredentialError as error:
+            verify_and_save_provider_key(
+                endpoint.provider,
+                candidate,
+                store=store,
+                environ=environ,
+                verifier=verifier,
+                base_url=endpoint.base_url,
+                api_key_env=endpoint.api_key_env,
+            )
+        except ProviderSetupError as error:
             output_fn(f"{label} API key validation failed: {error}")
             continue
-        environ[endpoint.api_key_env] = candidate
-        persist(project_root, {endpoint.api_key_env: candidate})
-        output_fn(f"{label} API key verified and saved to .env.")
+        output_fn(f"{label} API key verified and saved.")
         return True
 
 
 def _configure_provider_menu(
     *,
-    project_root: str | Path,
+    store: KeyStore,
     environ: MutableMapping[str, str],
     input_fn: Callable[[str], str],
     getpass_fn: Callable[[str], str],
     verifier: Callable[..., None],
-    persist: Callable[[str | Path, dict[str, str]], None],
     output_fn: Callable[[str], None],
     force: bool,
-) -> None:
+    bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
+) -> bool:
+    """Run the terminal provider menu; return True to finish setup in the browser."""
+    offer_web_setup = not force and web_setup_available(environ)
     while True:
         profiles = registered_model_profiles(environ)
-        discovery_endpoints = load_custom_endpoint_entries(environ=environ)
-        has_custom = any(
-            profile.provider == PROVIDER_OPENAI_COMPATIBLE
-            for profile in profiles.values()
-        ) or bool(discovery_endpoints)
         has_openrouter = any(
             profile.provider == PROVIDER_OPENROUTER
             for profile in profiles.values()
@@ -240,7 +288,13 @@ def _configure_provider_menu(
                 "3. Configure OpenRouter\n"
                 "4. Connect to a compatible endpoint (beta)\n"
                 "9. Configure Amazon Bedrock\n"
-                "Selection: "
+                + (
+                    "11. Paste an Amazon Bedrock key in the web browser instead "
+                    "(use this for keys of 1024 characters or more)\n"
+                    if offer_web_setup
+                    else ""
+                )
+                + "Selection: "
             )
             default = ""
         try:
@@ -250,32 +304,37 @@ def _configure_provider_menu(
                 "AI provider setup was cancelled."
             ) from error
 
+        if offer_web_setup and selection == "11":
+            output_fn("Starting without a provider. Open the web page to paste your Amazon Bedrock key.")
+            return True
         if selection == "9":
-            from utils.bedrock import discover_bedrock_profiles
             try:
                 candidate = normalize_secret_input(getpass_fn("Paste your Amazon Bedrock API key (empty returns): "))
                 if not candidate:
                     continue
                 default_region = str(environ.get("BEDROCK_REGION") or environ.get("AWS_REGION") or environ.get("AWS_DEFAULT_REGION") or "us-east-1")
                 region = input_fn(f"Amazon Bedrock region [{default_region}]: ").strip() or default_region
-                values = {"BEDROCK_API_KEY": candidate, "BEDROCK_REGION": region}
-                if not discover_bedrock_profiles(dict(environ) | values):
-                    raise ValueError("No supported native Converse/tool models were discovered in this region.")
-            except (ProviderCredentialError, ValueError) as error:
+                verify_and_save_bedrock(
+                    candidate,
+                    region,
+                    store=store,
+                    environ=environ,
+                    discoverer=bedrock_discoverer,
+                )
+            except ProviderSetupError as error:
                 output_fn(f"Amazon Bedrock setup failed: {error}")
                 continue
             except (EOFError, KeyboardInterrupt) as error:
                 raise StartupConfigurationError("Amazon Bedrock setup was cancelled.") from error
-            environ.update(values)
-            persist(project_root, values)
             output_fn("Amazon Bedrock key and region verified and saved. Model invocation access is checked when used.")
-            return
+            return False
         if force and selection == "10":
-            keys = {"BEDROCK_API_KEY", "AWS_BEARER_TOKEN_BEDROCK", "BEDROCK_REGION"}
-            for key in keys:
-                environ.pop(key, None)
-            remove_local_env_values(project_root, keys)
-            return
+            try:
+                remove_bedrock(store=store, environ=environ)
+            except ProviderSetupError as error:
+                output_fn(f"Amazon Bedrock removal failed: {error}")
+                continue
+            return False
 
         providers = {
             "1": ("openai",),
@@ -288,39 +347,26 @@ def _configure_provider_menu(
                 configured_any = (
                     _prompt_verified_builtin_key(
                         _builtin_endpoint(provider),
-                        project_root=project_root,
+                        store=store,
                         environ=environ,
                         getpass_fn=getpass_fn,
                         verifier=verifier,
-                        persist=persist,
                         output_fn=output_fn,
                     )
                     or configured_any
                 )
             if configured_any:
                 if PROVIDER_OPENROUTER in providers and not has_openrouter:
-                    output_fn(
-                        "No OpenRouter models are registered. Copy "
-                        "config/custom_models.example.json to "
-                        "config/custom_models.json and list the OpenRouter "
-                        "models to enable."
-                    )
-                return
+                    output_fn(OPENROUTER_MODELS_HINT)
+                return False
             continue
         if selection == "4":
-            if has_custom:
-                custom_options = {
-                    profile.custom_endpoint_id: profile.base_label
-                    for profile in profiles.values()
-                    if profile.provider == PROVIDER_OPENAI_COMPATIBLE
-                    and profile.custom_endpoint_id
-                }
-                custom_options.update(
-                    {
-                        endpoint_id: entry.label or endpoint_id
-                        for endpoint_id, entry in discovery_endpoints.items()
-                    }
-                )
+            try:
+                custom_options = compatible_endpoint_options(environ)
+            except ProviderSetupError as error:
+                output_fn(f"Compatible endpoint setup failed: {error}")
+                continue
+            if custom_options:
                 endpoint_ids = tuple(custom_options)
                 selected_endpoint = endpoint_ids[0]
                 if len(endpoint_ids) > 1:
@@ -347,28 +393,32 @@ def _configure_provider_menu(
                         raise StartupConfigurationError(
                             "Compatible endpoint setup was cancelled."
                         ) from error
-                configured = selected_endpoint
-                environ[ENABLED_CUSTOM_ENDPOINTS_ENV] = configured
-                persist(
-                    project_root,
-                    {ENABLED_CUSTOM_ENDPOINTS_ENV: configured},
-                )
-                return
-            output_fn(
-                "No compatible models are registered. Copy "
-                "config/custom_models.example.json to "
-                "config/custom_models.json, edit the endpoint, and retry."
-            )
+                try:
+                    enable_compatible_endpoint(
+                        selected_endpoint,
+                        store=store,
+                        environ=environ,
+                    )
+                except ProviderSetupError as error:
+                    output_fn(f"Compatible endpoint setup failed: {error}")
+                    continue
+                return False
+            output_fn(COMPATIBLE_ENDPOINTS_HINT)
             continue
         if force and selection in {"5", "6", "7"}:
-            key = PROVIDER_API_KEY_ENVS[
-                {"5": "openai", "6": "anthropic", "7": PROVIDER_OPENROUTER}[selection]
-            ]
-            environ.pop(key, None)
-            remove_local_env_values(project_root, {key})
-            return
+            provider = {"5": "openai", "6": "anthropic", "7": PROVIDER_OPENROUTER}[selection]
+            try:
+                remove_provider_key(
+                    provider,
+                    store=store,
+                    environ=environ,
+                )
+            except ProviderSetupError as error:
+                output_fn(f"{_provider_label(provider)} removal failed: {error}")
+                continue
+            return False
         if force and selection == "8":
-            return
+            return False
         output_fn("Select one of the listed provider options.")
 
 
@@ -384,8 +434,20 @@ def configure_and_verify_providers(
     persist: Callable[[str | Path, dict[str, str]], None] = persist_local_env_values,
     force: bool = False,
     bedrock_discoverer: Callable[..., Mapping[str, ModelRuntimeProfile]] | None = None,
+    store: KeyStore | None = None,
 ) -> ModelAvailability:
-    """Configure providers, verify each one, and return usable model IDs."""
+    """Configure providers, verify each one, and return usable model IDs.
+
+    Outside a container, returns a setup-required catalog (no usable model)
+    instead of failing when the user chose web setup or a saved Bedrock key
+    no longer verifies, so the browser key screen can fix it.
+
+    ``store`` is the key store picked at startup (the web key screen uses the
+    same one); without it, the project .env written through ``persist``.
+    """
+    # Provider keys and the endpoint choice are read and written only here.
+    if store is None:
+        store = DotenvKeyStore(project_root, persist=persist)
     remove_local_env_values(project_root, _DEPRECATED_LOCAL_ENV_KEYS)
     for key in _DEPRECATED_LOCAL_ENV_KEYS - {"REPORT_AGENT_CHECKPOINT_DB_PATH"}:
         environ.pop(key, None)
@@ -397,16 +459,21 @@ def configure_and_verify_providers(
     from utils.bedrock import bedrock_configured, discover_bedrock_profiles
     has_builtin = has_builtin or bedrock_configured(environ)
     has_selected_custom = bool(enabled_custom_endpoint_ids(environ))
+    chose_web_setup = False
+    bedrock_failed = False
+    read_only = _keys_only_from_environment(environ)
+    if (force or not (has_builtin or has_selected_custom)) and read_only:
+        raise StartupConfigurationError(_KEYS_FROM_ENVIRONMENT_MESSAGE)
     if force or not (has_builtin or has_selected_custom):
-        _configure_provider_menu(
-            project_root=project_root,
+        chose_web_setup = _configure_provider_menu(
+            store=store,
             environ=environ,
             input_fn=input_fn,
             getpass_fn=getpass_fn,
             verifier=verifier,
-            persist=persist,
             output_fn=output_fn,
             force=force,
+            bedrock_discoverer=bedrock_discoverer,
         )
 
     verified: set[ProviderEndpoint] = set()
@@ -416,6 +483,7 @@ def configure_and_verify_providers(
         try:
             bedrock_profiles = (bedrock_discoverer or discover_bedrock_profiles)(environ)
         except (ProviderCredentialError, ValueError) as error:
+            bedrock_failed = True
             output_fn(f"Amazon Bedrock discovery failed: {error}")
         else:
             discovered_profiles.update(bedrock_profiles)
@@ -436,18 +504,8 @@ def configure_and_verify_providers(
             )
             continue
         try:
-            remote_models = tuple(discoverer(key, base_url=entry.base_url))
-            served_model_ids = tuple(
-                str(getattr(value, "model_id", value) or "").strip()
-                for value in remote_models
-            )
-            compatible_model_profiles = load_compatible_model_profiles(
-                environ=environ,
-                model_ids=served_model_ids,
-            )
-            endpoint_profiles = entry.profiles_for(
-                remote_models,
-                model_profiles=compatible_model_profiles,
+            endpoint_profiles = discover_compatible_endpoint_profiles(
+                entry, environ, discoverer
             )
         except (ProviderCredentialError, ValueError) as error:
             output_fn(
@@ -500,13 +558,15 @@ def configure_and_verify_providers(
             output_fn(f"{label} validation failed: {error}")
             if endpoint.provider == PROVIDER_OPENAI_COMPATIBLE:
                 continue
+            if read_only:
+                output_fn(_KEYS_FROM_ENVIRONMENT_MESSAGE)
+                continue
             if _prompt_verified_builtin_key(
                 endpoint,
-                project_root=project_root,
+                store=store,
                 environ=environ,
                 getpass_fn=getpass_fn,
                 verifier=verifier,
-                persist=persist,
                 output_fn=output_fn,
             ):
                 verified.add(endpoint)
@@ -516,6 +576,17 @@ def configure_and_verify_providers(
             verified.add(endpoint)
             output_fn(f"{_provider_label(endpoint.provider)} verified.")
 
+    if (
+        not verified
+        and (chose_web_setup or bedrock_failed)
+        and web_setup_available(environ)
+    ):
+        if bedrock_failed:
+            output_fn(
+                "Starting without a verified provider. Open the web page to "
+                "replace the Amazon Bedrock key."
+            )
+        return setup_required_availability(environ)
     try:
         return build_model_availability(
             environ,
@@ -524,61 +595,6 @@ def configure_and_verify_providers(
         )
     except ValueError as error:
         raise StartupConfigurationError(str(error)) from error
-
-
-def ensure_active_provider_credential(
-    *,
-    project_root: str | Path = PROJECT_ROOT,
-    environ: MutableMapping[str, str] = os.environ,
-    getpass_fn: Callable[[str], str] = getpass.getpass,
-    verifier: Callable[[str, str], None] = verify_active_provider,
-    persist: Callable[[str | Path, dict[str, str]], None] = persist_local_env_values,
-    output_fn: Callable[[str], None] = print,
-) -> None:
-    """Verify the legacy OpenAI-only startup configuration."""
-    provider = str(
-        environ.get("REPORT_AGENT_PROVIDER", "openai") or ""
-    ).strip().lower()
-    if provider != "openai":
-        raise StartupConfigurationError(
-            "Startup verification is not configured for the active provider."
-        )
-
-    saved_key = normalize_secret_input(environ.get("OPENAI_API_KEY", ""))
-    if saved_key:
-        try:
-            verifier(provider, saved_key)
-        except ProviderCredentialError as error:
-            output_fn(f"Saved OpenAI credential check failed: {error}")
-        else:
-            environ["OPENAI_API_KEY"] = saved_key
-            output_fn("OpenAI API key verified.")
-            return
-
-    while True:
-        try:
-            entered_key = normalize_secret_input(
-                getpass_fn("Paste your OpenAI API key (press Enter to continue): ")
-            )
-        except (EOFError, KeyboardInterrupt) as error:
-            raise StartupConfigurationError(
-                "OpenAI API key setup was cancelled."
-            ) from error
-        if not entered_key:
-            raise StartupConfigurationError(
-                "OpenAI API key setup was cancelled."
-            )
-
-        try:
-            verifier(provider, entered_key)
-        except ProviderCredentialError as error:
-            output_fn(f"OpenAI credential check failed: {error}")
-            continue
-
-        environ["OPENAI_API_KEY"] = entered_key
-        persist(project_root, {"OPENAI_API_KEY": entered_key})
-        output_fn("OpenAI API key verified and saved to .env.")
-        return
 
 
 def deployment_host(
@@ -752,14 +768,20 @@ def validate_startup(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    show_provider_setup_log_lines()
     try:
         validate_python_version()
-        load_startup_environment()
+        shell_names = load_startup_environment()
+        # Once, right after the files: a keychain key wins over a file value
+        # of the same name, never over one the shell set.
+        key_store = open_key_store(PROJECT_ROOT, os.environ, shell_names)
+        print(f"Provider keys: {key_store.message}")
         ensure_guarded_python_acknowledgement()
         configure_native_runtime()
         prepare_environment()
         model_availability = configure_and_verify_providers(
-            force=args.reconfigure
+            force=args.reconfigure,
+            store=key_store.store,
         )
         validate_startup(model_availability=model_availability)
     except StartupConfigurationError as exc:
@@ -778,9 +800,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     application = build_application(
         environ=os.environ,
         model_availability=model_availability,
+        project_root=PROJECT_ROOT,
+        key_store=key_store,
     )
 
     print(f"Epidemiology Research Agent: http://{args.host}:{args.port}")
+    if model_availability.setup_required:
+        print("No AI provider is ready yet: open the address above to add an API key.")
     uvicorn.run(
         application,
         host=args.host,

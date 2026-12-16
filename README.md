@@ -61,6 +61,96 @@ Configure the providers you want in `.env`:
   [the example configuration](config/custom_models.example.json).
 - **Amazon Bedrock (optional):** `BEDROCK_API_KEY` and `BEDROCK_REGION`.
 
+### Adding API keys in the web page
+
+- **Where:** open the app, then the **User** button at the bottom left of the
+  sidebar, then **Add API key**. One dialog lists OpenAI, Anthropic,
+  OpenRouter, Amazon Bedrock (key and region) and the compatible endpoints,
+  each with its state and **Add key** or **Replace key** and **Remove saved key**.
+- **First start:** when no provider works, the app opens the same list as a
+  setup page. In the terminal menu, option **11** starts the app without a
+  provider so you can do this in the browser.
+- **Long keys:** use the web page. The terminal prompt cannot take keys of 1024
+  characters or more (short-term Bedrock keys are often longer).
+- **Checking:** the app checks a key with its provider, then saves it (see
+  [Where keys are stored](#where-keys-are-stored)). A key that fails the check
+  is not saved. The model list updates without a restart.
+- **Read-only keys:** a key set in your shell or in `config/app.env` shows as
+  "Set in the environment, read-only". Change it where it is set, then restart.
+- **Compatible endpoints:** the dialog lists the endpoints registered in
+  `config/custom_models.json`. **Enable** checks the endpoint, then makes it the
+  endpoint in use, as the terminal menu does; **Disable** stops using it.
+- **Expired key:** if the saved Bedrock key stops working (for example, a
+  short-term key expired) and no other provider works, the app still starts and
+  opens the setup page, so you can paste a new key. It does not stop at startup.
+- **Who can change a key:** only this computer, from the app's own page
+  (same address and port). This is a local check, not a login: any program
+  running on this computer as you can already read `.env`. To use a separate
+  dev server such as Vite, list its exact origin in
+  `REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS`, for example
+  `REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS=http://127.0.0.1:5173`.
+- **Container:** the web page shows the state only; set the keys (for example
+  `OPENAI_API_KEY`, or `BEDROCK_API_KEY` and `BEDROCK_REGION`) in the container
+  environment instead, then restart it.
+
+### Where keys are stored
+
+- **Keychain first:** a key saved from the web page or the terminal menu goes
+  to your computer's keychain (macOS Keychain, Windows Credential Locker, or
+  the Linux Secret Service), through the `keyring` package. Only those OS
+  backends are accepted; any other keyring backend (a third-party or
+  file-based one) is refused, and a keyring chain is narrowed to its first OS
+  backend. At startup the app writes a test item there, reads it back and
+  deletes it; only if that works is the keychain used. Settings that are not
+  secrets, such as `BEDROCK_REGION` and the enabled compatible endpoint, stay
+  in `.env`.
+- **One place only:** once every keychain write reads back the same, the app
+  removes those keys' lines from `.env`. At startup the keychain keys are
+  loaded after `.env`, so they survive a restart. A native run ignores
+  `*_API_KEY` values inherited from your shell, so of the key names only
+  `AWS_BEARER_TOKEN_BEDROCK` set in the shell still wins over the keychain.
+- **Fallback:** with no usable keychain (no approved backend, or a test item
+  that does not read back), keys go to `.env`, rewritten owner-only (mode 600).
+  The dialog says which store is in use.
+- **No stale keychain copy:** when the app fell back to `.env` but an approved
+  keychain exists, a save or removal also deletes that key from the keychain.
+  If that delete fails, the key name (never the value) is recorded in
+  `REPORT_AGENT_KEYCHAIN_TOMBSTONES` in `.env`, the dialog says an older copy
+  may remain, and that copy is never used; the next start with a working
+  keychain deletes it. A removal in keychain mode whose keychain delete fails
+  does the same and still removes the key. With no approved keychain at all,
+  nothing is recorded.
+- **Keychain against `.env` at startup:** without a tombstone, the keychain
+  value is used. A `.env` line with the same value is removed as a duplicate;
+  a different `.env` value is left alone and named (never shown) in a warning.
+- **Move to keychain:** a key that an older version saved in `.env` shows
+  **Move to keychain** when a keychain works. The app writes the key to the
+  keychain, reads it back, and only then deletes the `.env` line; if the
+  read-back fails, nothing is deleted.
+- **Settings:**
+  - `REPORT_AGENT_KEY_STORE=file` always uses `.env` and never touches the
+    keychain (keyring is not even loaded). Keys saved in the keychain earlier
+    stay there and are used again if you switch back.
+  - `REPORT_AGENT_KEY_STORE=env` reads keys only from the environment the
+    platform injects; the web page is read-only and the terminal menu refuses
+    to save a key. Inside a container the web page is read-only too.
+  - `REPORT_AGENT_KEYCHAIN_SERVICE` changes the keychain service name (default
+    `epi-ai-agent`). Keys saved under the old name stay there and are not
+    loaded; save them again, or switch back to the old name first.
+- **Generated Python:** analysis code the model writes runs as your user with
+  the same Python, and on macOS that Python can read the app's keychain items
+  without a prompt. The code check refuses imports of `keyring`, `keyrings`,
+  `secretstorage`, `jeepney`, `win32ctypes`, `dotenv`, every top-level package
+  and module of this repository, and the indirect importers `importlib`,
+  `builtins`, `pkgutil`, `runpy` and `__import__`. The analysis process also
+  gets the "null" keyring backend. This is a policy check, not an
+  operating-system boundary: Guarded Local mode has none, and bypasses exist
+  (for example through `sys.modules` or objects the allowed libraries expose).
+- **Limits:** the upload plug reads keys from `.env` and cannot see keychain
+  keys. On macOS, a new Python build (for example a recreated `.venv`) may ask
+  once for keychain access to each saved key. If the keychain gets in the way
+  (a key too long for the Windows Credential Locker, or a locked Secret Service
+  on a headless Linux machine), set `REPORT_AGENT_KEY_STORE=file`.
 
 For a local vLLM server, run `python run_fastapi.py --reconfigure` and choose
 **Connect to a compatible endpoint**. For HPC setup, see

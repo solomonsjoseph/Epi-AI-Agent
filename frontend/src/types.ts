@@ -488,3 +488,70 @@ export interface ApiThreadState {
   diagnostics: Record<string, unknown>;
   embedding_startup_status: EmbeddingStartupStatus;
 }
+
+// Where the value in use comes from, in store-neutral words: this app's key
+// store ("app store"), the shell or the shared config file ("environment",
+// read-only here), or nowhere ("none").
+export type KeySource = "app store" | "environment" | "none";
+export type ProviderState = "working" | "not_working" | "not_set";
+export type KeyProvider = "openai" | "anthropic" | "openrouter";
+// Where the app keeps a key it holds: the OS keychain or the protected file.
+export type StoreLocation = "keychain" | "file";
+
+// Where this app keeps keys, with a plain sentence for the key screen.
+// "environment": keys are injected (a container or cloud platform), read-only.
+export interface KeyStoreStatus {
+  kind: "keychain" | "file" | "environment";
+  message: string;
+  keychain_available: boolean;
+  // Set when a keychain copy of a key could not be deleted; the app ignores it.
+  notice?: string | null;
+}
+
+export interface BedrockKeyStatus {
+  configured: boolean;
+  region: string | null;
+  state: ProviderState;
+  source: KeySource;
+  // Absent from servers older than this field: no location is shown.
+  stored_in?: StoreLocation | null;
+  // Absent from servers older than this field: treat as not locked.
+  region_source?: KeySource;
+}
+
+export interface KeyProviderStatus {
+  configured: boolean;
+  state: ProviderState;
+  source: KeySource;
+  stored_in?: StoreLocation | null;
+  hint?: string | null;
+}
+
+export interface CompatibleEndpointStatus {
+  id: string;
+  label: string;
+  enabled: boolean;
+  state: ProviderState;
+}
+
+export interface CompatibleStatus {
+  source: KeySource;
+  endpoints: CompatibleEndpointStatus[];
+  hint: string | null;
+}
+
+export interface ProviderStatus {
+  setup_required: boolean;
+  web_setup_available: boolean;
+  // Absent from servers older than this field.
+  key_store?: KeyStoreStatus;
+  bedrock: BedrockKeyStatus;
+  providers: Record<KeyProvider, KeyProviderStatus>;
+  compatible: CompatibleStatus;
+}
+
+export interface ProviderErrorDetail {
+  code: string;
+  field: "api_key" | "region" | "endpoint_id" | null;
+  message: string;
+}

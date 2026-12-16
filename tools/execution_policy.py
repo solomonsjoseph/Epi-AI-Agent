@@ -75,11 +75,46 @@ DISALLOWED_IMPORT_RULES = {
     "subprocess": "PY_PROCESS_CONTROL",
     "importlib": "PY_DYNAMIC_EXECUTION",
     "os": "PY_HOST_ENVIRONMENT_ACCESS",
+    # Indirect imports, which could reach a module blocked here by name.
+    "builtins": "PY_DYNAMIC_EXECUTION",
+    "pkgutil": "PY_DYNAMIC_EXECUTION",
+    "runpy": "PY_DYNAMIC_EXECUTION",
+    # Saved provider keys: the OS keychain (keyring and the libraries its
+    # backends use) and the .env reader. This app's own modules, which can
+    # reach both, are added from FIRST_PARTY_MODULES below. Policy only, not an
+    # OS boundary: Guarded Local has none, and bypasses exist.
+    "keyring": "PY_HOST_ENVIRONMENT_ACCESS",
+    "keyrings": "PY_HOST_ENVIRONMENT_ACCESS",
+    "secretstorage": "PY_HOST_ENVIRONMENT_ACCESS",
+    "jeepney": "PY_HOST_ENVIRONMENT_ACCESS",
+    "win32ctypes": "PY_HOST_ENVIRONMENT_ACCESS",
+    "dotenv": "PY_HOST_ENVIRONMENT_ACCESS",
     "pathlib": "PY_FILESYSTEM_ACCESS",
     "shutil": "PY_FILESYSTEM_ACCESS",
     "glob": "PY_FILESYSTEM_ACCESS",
     "tempfile": "PY_FILESYSTEM_ACCESS",
 }
+
+# Every top-level package and module of this repository. Generated code needs
+# none of them, and each can reach saved keys or the host. A test compares this
+# list with the repository, so a new top-level package must be added here.
+FIRST_PARTY_MODULES = (
+    "api",
+    "db_rag",
+    "epi_agent",
+    "graph",
+    "llm_vllm",
+    "run_fastapi",
+    "scripts",
+    "study_installer",
+    "study_package",
+    "tests",
+    "tools",
+    "utils",
+)
+DISALLOWED_IMPORT_RULES.update(
+    {name: "PY_HOST_ENVIRONMENT_ACCESS" for name in FIRST_PARTY_MODULES}
+)
 
 DISALLOWED_NAME_CALL_RULES = {
     "eval": "PY_DYNAMIC_EXECUTION",

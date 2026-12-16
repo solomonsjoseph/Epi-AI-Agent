@@ -58,6 +58,13 @@ def _child_environment(run_dir: Path) -> dict[str, str]:
             "MKL_NUM_THREADS": "1",
             "NUMEXPR_NUM_THREADS": "1",
             "VECLIB_MAXIMUM_THREADS": "1",
+            # Defence in depth behind the import policy in
+            # tools/execution_policy.py (which refuses keyring, its backend
+            # libraries, dotenv and this repository's own modules): keyring in
+            # the child resolves to the null backend, which returns no saved
+            # key. Both are policy checks, not an OS boundary; generated code
+            # runs as this user and bypasses exist.
+            "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
         }
     )
     return environment

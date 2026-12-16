@@ -33,11 +33,17 @@ import type {
 } from "./types";
 import { AGENT_DECIDE_ANSWER } from "./types";
 import type { AttachmentUploadResult, UploadPlugInfo } from "./types";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 
 interface Props {
   apiClient: ApiClient;
   loadConversationHistory?: boolean;
+  // Bottom of the sidebar: the user menu that opens the API key dialog.
+  sidebarFooter?: ReactNode;
+  // Shown above the conversation, such as "No API key yet" with a button.
+  providerNotice?: ReactNode;
+  // Goes up when the provider key changes; the model list is then reloaded.
+  providerVersion?: number;
 }
 
 interface TestProps {
@@ -163,11 +169,15 @@ const PLUG_UPLOAD_LABEL = "Study ZIP";
 export default function App({
   apiClient,
   loadConversationHistory = true,
+  sidebarFooter,
+  providerNotice,
+  providerVersion = 0,
 }: Props) {
   const createThreadPromiseRef = useRef<Promise<string> | null>(null);
   const runtimeOptionsPromiseRef = useRef<ReturnType<
     typeof apiClient.getRuntimeOptions
   > | null>(null);
+  const runtimeOptionsVersionRef = useRef(providerVersion);
   const savedConversationsRequestRef = useRef(0);
   const savedConversationsMutationRef = useRef(0);
   const pollGenerationRef = useRef(0);
@@ -276,13 +286,22 @@ export default function App({
 
   useEffect(() => {
     let isMounted = true;
-    runtimeOptionsPromiseRef.current ??= apiClient.getRuntimeOptions();
+    const isRefresh = runtimeOptionsVersionRef.current !== providerVersion;
+    if (isRefresh || !runtimeOptionsPromiseRef.current) {
+      runtimeOptionsVersionRef.current = providerVersion;
+      runtimeOptionsPromiseRef.current = apiClient.getRuntimeOptions();
+    }
 
     runtimeOptionsPromiseRef.current
       .then((options) => {
         if (isMounted) {
           setRuntimeOptions(options);
-          setSelectedRuntimeSettings(options.defaults);
+          // A refresh keeps the chosen model when it is still offered.
+          setSelectedRuntimeSettings((current) =>
+            isRefresh
+              ? normalizeNewConversationRuntimeSettings(current, options)
+              : options.defaults,
+          );
         }
       })
       .catch((optionsError: unknown) => {
@@ -294,7 +313,7 @@ export default function App({
     return () => {
       isMounted = false;
     };
-  }, [apiClient]);
+  }, [apiClient, providerVersion]);
 
   useEffect(() => {
     if (!loadConversationHistory) {
@@ -710,6 +729,7 @@ export default function App({
     if (
       (!text && !attachmentIds.length) ||
       !runtimeOptions ||
+      !runtimeOptions.models.length ||
       isSubmitting ||
       isResuming ||
       isUploadingAttachments ||
@@ -833,7 +853,13 @@ export default function App({
   // The paperclip with a checker configured: the checker's window opens first, empty, and the
   // study ZIP is picked inside it.
   async function openPlugUpload() {
-    if (!runtimeOptions || isBusy || uploadPlugMissing || pendingPlugUpload) {
+    if (
+      !runtimeOptions ||
+      !runtimeOptions.models.length ||
+      isBusy ||
+      uploadPlugMissing ||
+      pendingPlugUpload
+    ) {
       return;
     }
     let activeThreadId: string | null | undefined;
@@ -911,7 +937,13 @@ export default function App({
   }
 
   async function selectAttachments(files: File[]) {
-    if (!runtimeOptions || !files.length || isBusy || uploadPlugMissing) {
+    if (
+      !runtimeOptions ||
+      !runtimeOptions.models.length ||
+      !files.length ||
+      isBusy ||
+      uploadPlugMissing
+    ) {
       return;
     }
     if (uploadPlug) {
@@ -1214,9 +1246,13 @@ export default function App({
   const isBusy = isConversationTransitionBusy || isRunInFlight;
   const isComposerDisabled =
     !runtimeOptions || isBusy || isAwaitingHumanReview;
+  // No provider key yet: the draft can be typed, but nothing that needs a
+  // model (send, attach, which creates a conversation) can start.
+  const hasNoModel = Boolean(runtimeOptions && runtimeOptions.models.length === 0);
   const requiresModelReplacement = Boolean(state?.model_replacement_required);
   const isSendDisabled =
     isComposerDisabled ||
+    hasNoModel ||
     (requiresModelReplacement && !replacementModelName) ||
     (!message.trim() && stagedAttachments.length === 0) ||
     attachmentErrors.length > 0;
@@ -1277,7 +1313,9 @@ export default function App({
       ? "Complete the review above before sending a new message."
     : isBusy
       ? "Wait for the current action to finish before sending another message."
-      : "";
+      : hasNoModel
+        ? "Sending is off until an API key is added."
+        : "";
   const conversationMessages = pendingDatasetReviewId
     ? (state?.conversation ?? []).filter(
         (conversationMessage) =>
@@ -1371,15 +1409,18 @@ export default function App({
   return (
     <AppShell
       headerAction={
-        <button
-          className="new-conversation-button"
-          disabled={isConversationTransitionBusy}
-          onClick={newConversation}
-          type="button"
-        >
-          New conversation
-        </button>
+        <div className="report-header-actions">
+          <button
+            className="new-conversation-button"
+            disabled={isConversationTransitionBusy}
+            onClick={newConversation}
+            type="button"
+          >
+            New conversation
+          </button>
+        </div>
       }
+      sidebarFooter={sidebarFooter}
       sidebar={
         <div className="settings-panel">
           <ConversationHistory
@@ -1396,6 +1437,7 @@ export default function App({
       }
       conversation={
         <>
+          {providerNotice}
           {isLoadingConversation ? (
             <section className="conversation-loading" role="status">
               Loading selected conversation…
@@ -1595,7 +1637,7 @@ export default function App({
                     <select
                       aria-label="Model"
                       className="composer-model-picker"
-                      disabled={settingsLocked || !runtimeOptions}
+                      disabled={settingsLocked || !runtimeOptions || hasNoModel}
                       onChange={(event) =>
                         setSelectedRuntimeSettings((current) => ({
                           ...current,
@@ -1630,7 +1672,7 @@ export default function App({
                   )}
                 </>
               }
-              disabled={isComposerDisabled}
+              disabled={isComposerDisabled || hasNoModel}
               errors={attachmentErrors}
               isUploading={isUploadingAttachments}
               onDismissError={dismissAttachmentError}
