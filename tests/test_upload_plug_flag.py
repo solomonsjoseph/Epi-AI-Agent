@@ -841,6 +841,19 @@ def test_passed_files_download_refuses_more_bytes_than_one_message_holds(tmp_pat
     store.limits = dataclasses.replace(store.limits, max_message_bytes=total)
     assert _passed(client, ids).status_code == 200
     assert reads == ids
+    # a stored size that is no size cannot be counted: refused, still before any file is read
+    path = store._manifest_path(runtime._attachment_scope(THREAD_ID, THREAD_ID), ids[0])
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    for size in (None, -1, "12", True):
+        changed = {key: value for key, value in manifest.items() if key != "byte_size"}
+        if size is not None:
+            changed["byte_size"] = size
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        reads.clear()
+        response = _passed(client, ids)
+        assert response.status_code == 409, (size, response.status_code)
+        assert response.json()["detail"].startswith("PASSED_FILES_UNREADABLE:")
+        assert reads == [], size
 
 
 def test_passed_files_download_refuses_what_did_not_pass_or_is_not_staged_here(tmp_path) -> None:
