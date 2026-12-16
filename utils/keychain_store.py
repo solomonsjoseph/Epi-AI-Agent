@@ -2,26 +2,36 @@
 
 The ``keyring`` package reaches the macOS Keychain, the Windows Credential
 Locker and the Linux Secret Service. At startup ``open_key_store`` picks the
-store once: the keychain when keyring has a real backend and a probe item
-written there reads back the same, else the project .env file (owner-only,
-mode 600), else, in a container or with REPORT_AGENT_KEY_STORE=env, the
-environment the platform injects (read-only in the web key screen).
+store once: the keychain when keyring resolves to an approved OS backend and a
+probe item written there reads back the same, else the project .env file
+(owner-only, mode 600), else, in a container or with
+REPORT_AGENT_KEY_STORE=env, the environment the platform injects (read-only in
+the web key screen).
 
 Only secrets (names ending in _API_KEY, and AWS_BEARER_TOKEN_BEDROCK) go to the
 keychain. Settings that are not secrets, such as the Bedrock region and the
 enabled endpoint, stay in the file. A key is never kept in both places: once a
-keychain write reads back the same, the file's line for that name goes.
+keychain write reads back the same, the file's line for that name goes; and a
+save or removal in file mode deletes the keychain item of that name.
+
+When that delete cannot be done, the name (never the value) is written to the
+file as a tombstone in REPORT_AGENT_KEYCHAIN_TOMBSTONES. A tombstoned keychain
+item is never loaded or used; the next keychain-mode startup deletes it. At
+startup a file value that differs from the keychain's is newer (saved in file
+mode, or typed by hand), so it wins and the keychain item goes.
 
 keyring has no way to list items, so the startup load asks for a fixed set of
-names: the built-in providers' key names and the key names registered models
-use. No message, exception or log line built here contains a key.
+names: the built-in providers' key names, the key names registered models
+use, and the tombstoned names. No message, exception or log line built here
+contains a key.
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, MutableMapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+import re
 import secrets
 from typing import Any, Literal
 
@@ -40,9 +50,21 @@ _LOGGER = logging.getLogger(__name__)
 
 KEYCHAIN_SERVICE_ENV = "REPORT_AGENT_KEYCHAIN_SERVICE"
 DEFAULT_KEYCHAIN_SERVICE = "epi-ai-agent"
+TOMBSTONES_ENV = "REPORT_AGENT_KEYCHAIN_TOMBSTONES"
 _SERVICE_MAX_LENGTH = 128
+_NAME_PATTERN = re.compile(r"[A-Z][A-Z0-9_]*")
 # The item the startup probe writes, reads back and deletes.
 _PROBE_NAME = "startup-check"
+
+# The OS backends keyring ships. Anything else (a third-party package, a
+# keyrings.alt file backend, the fail or null backend) is refused.
+APPROVED_BACKEND_MODULES: tuple[str, ...] = (
+    "keyring.backends.macOS",
+    "keyring.backends.Windows",
+    "keyring.backends.SecretService",
+    "keyring.backends.libsecret",
+    "keyring.backends.kwallet",
+)
 
 StoreKind = Literal["keychain", "file", "environment"]
 
@@ -51,6 +73,10 @@ FILE_FALLBACK_MESSAGE = "Saved in a protected file (mode 600) because no keychai
 FILE_CHOSEN_MESSAGE = "Saved in a protected file (mode 600), as the key store setting asks."
 FILE_MESSAGE = "Saved in a protected file (mode 600)."
 ENVIRONMENT_MESSAGE = "Keys come from the environment this app runs in, so they are read-only here."
+STALE_KEYCHAIN_NOTICE = (
+    "An older copy of a key may remain in your computer's keychain. "
+    "The app ignores it and uses the key saved here."
+)
 
 
 class KeychainUnavailableError(OSError):
@@ -65,27 +91,17 @@ def is_secret_name(name: str) -> bool:
     return name.endswith("_API_KEY") or name == "AWS_BEARER_TOKEN_BEDROCK"
 
 
-class KeychainKeyStore(KeyStore):
-    """Secrets in the OS keychain; settings, and older file copies of keys, in the file.
+class KeychainAccess:
+    """One keyring backend and service name; every error becomes KeychainUnavailableError."""
 
-    ``get`` of a secret prefers the keychain and falls back to the file, where
-    an older version of this app saved keys; both are this app's own, so both
-    count as "app store". ``set`` writes the keychain, reads every value back,
-    and only then drops the file's lines for those names; if any step fails,
-    the keychain items are put back as they were and the error goes on.
-    """
+    def __init__(self, backend: Any, service: str) -> None:
+        self.backend = backend
+        self.service = service
 
-    def __init__(self, backend: Any, *, service: str, file_store: DotenvKeyStore) -> None:
-        self._backend = backend
-        self._service = service
-        self._file = file_store
-
-    # --- keychain access, every error turned into one store-neutral OSError ----
-
-    def keychain_value(self, name: str) -> str | None:
+    def value(self, name: str) -> str | None:
         """The keychain's value of ``name``, normalized, or None when it holds none."""
         try:
-            value = self._backend.get_password(self._service, name)
+            value = self.backend.get_password(self.service, name)
         except Exception:
             # keyring raises KeyringError subclasses and platform errors alike.
             raise KeychainUnavailableError() from None
@@ -95,31 +111,122 @@ class KeychainKeyStore(KeyStore):
             raise KeychainUnavailableError()
         return normalize_secret_input(value) or None
 
-    def _write(self, name: str, value: str) -> None:
+    def write(self, name: str, value: str) -> None:
         try:
-            self._backend.set_password(self._service, name, value)
+            self.backend.set_password(self.service, name, value)
         except Exception:
             raise KeychainUnavailableError() from None
 
-    def _delete(self, name: str) -> None:
-        """Delete ``name``; deleting an item that is not there is not an error."""
-        if self.keychain_value(name) is None:
+    def delete(self, name: str) -> None:
+        """Delete ``name`` and confirm it is gone; an absent item is not an error."""
+        if self.value(name) is None:
             return
         try:
-            self._backend.delete_password(self._service, name)
+            self.backend.delete_password(self.service, name)
         except Exception:
             raise KeychainUnavailableError() from None
-        if self.keychain_value(name) is not None:
+        if self.value(name) is not None:
             raise KeychainUnavailableError()
+
+
+def read_tombstones(file_store: DotenvKeyStore) -> frozenset[str]:
+    """The key names whose keychain items are stale and must never be used."""
+    raw = file_store.get(TOMBSTONES_ENV) or ""
+    return frozenset(
+        part.strip() for part in raw.split(",") if _NAME_PATTERN.fullmatch(part.strip())
+    )
+
+
+def write_tombstones(file_store: DotenvKeyStore, names: Iterable[str]) -> None:
+    """Record ``names`` (names only, never a value) as the tombstone list."""
+    wanted = sorted({name for name in names if _NAME_PATTERN.fullmatch(name)})
+    if wanted:
+        file_store.set({TOMBSTONES_ENV: ",".join(wanted)})
+    elif file_store.get(TOMBSTONES_ENV) is not None:
+        file_store.remove({TOMBSTONES_ENV})
+
+
+def _update_tombstones(file_store: DotenvKeyStore, add: Collection[str], clear: Collection[str]) -> None:
+    current = read_tombstones(file_store)
+    updated = (current | set(add)) - set(clear)
+    if updated != current:
+        write_tombstones(file_store, updated)
+
+
+class FileKeyStore(DotenvKeyStore):
+    """The protected file, which also forgets any keychain copy of a key it saves or removes.
+
+    ``keychain`` is the approved backend found at startup even though it did
+    not pass the probe (or the user chose the file), or None when there is
+    none. A keychain item that cannot be confirmed gone is tombstoned.
+    """
+
+    def __init__(self, project_root: str | Path, *, keychain: KeychainAccess | None) -> None:
+        super().__init__(project_root)
+        self._keychain = keychain
+
+    def set(self, values: Mapping[str, str]) -> None:
+        super().set(values)
+        self._forget_keychain_copies(values)
+
+    def remove(self, names: Collection[str]) -> None:
+        super().remove(names)
+        self._forget_keychain_copies(names)
+
+    def _forget_keychain_copies(self, names: Iterable[str]) -> None:
+        stale: set[str] = set()
+        gone: set[str] = set()
+        for name in names:
+            if not is_secret_name(name):
+                continue
+            if self._keychain is None:
+                stale.add(name)
+                continue
+            try:
+                self._keychain.delete(name)
+            except KeychainUnavailableError:
+                stale.add(name)
+            else:
+                gone.add(name)
+        if stale:
+            _LOGGER.warning("A keychain copy of a key could not be removed; it is marked as not to be used.")
+        _update_tombstones(self, stale, gone)
+
+    def keychain_copies_may_remain(self) -> bool:
+        return bool(read_tombstones(self))
+
+
+class KeychainKeyStore(KeyStore):
+    """Secrets in the OS keychain; settings, and older file copies of keys, in the file.
+
+    ``get`` of a secret prefers the keychain and falls back to the file, where
+    an older version of this app saved keys; both are this app's own, so both
+    count as "app store". A tombstoned keychain item is never used. ``set``
+    writes the keychain, reads every value back, and only then drops the
+    file's lines for those names; if any step fails, the keychain items are
+    put back as they were and the error goes on.
+    """
+
+    def __init__(self, backend: Any, *, service: str, file_store: DotenvKeyStore) -> None:
+        self._keychain = KeychainAccess(backend, service)
+        self._file = file_store
+
+    # --- keychain access --------------------------------------------------------
+
+    def keychain_value(self, name: str) -> str | None:
+        """The keychain value in use for ``name``: None when absent or tombstoned."""
+        if name in read_tombstones(self._file):
+            return None
+        return self._keychain.value(name)
 
     def _restore(self, previous: Mapping[str, str | None]) -> None:
         """Put keychain items back as they were; a failure here is logged, never raised."""
         for name, value in previous.items():
             try:
                 if value is None:
-                    self._delete(name)
+                    self._keychain.delete(name)
                 else:
-                    self._write(name, value)
+                    self._keychain.write(name, value)
             except KeychainUnavailableError:
                 _LOGGER.warning("Restoring a keychain item after a failed change failed")
 
@@ -128,12 +235,12 @@ class KeychainKeyStore(KeyStore):
 
         Returns the values the keychain held before, for a later rollback.
         """
-        previous = {name: self.keychain_value(name) for name in values}
+        previous = {name: self._keychain.value(name) for name in values}
         try:
             for name, value in values.items():
-                self._write(name, value)
+                self._keychain.write(name, value)
             for name, value in values.items():
-                if self.keychain_value(name) != value:
+                if self._keychain.value(name) != value:
                     raise KeychainUnavailableError()
         except KeychainUnavailableError:
             self._restore(previous)
@@ -158,8 +265,10 @@ class KeychainKeyStore(KeyStore):
                 self._file.set(settings)
             if keys:
                 # Never two places: the file's copy of each key name goes,
-                # whatever its value (an older key is a stale secret).
+                # whatever its value (an older key is a stale secret). The
+                # keychain item is current again, so its tombstone goes too.
                 self._file.remove(set(keys))
+                _update_tombstones(self._file, (), keys)
         except (OSError, ValueError):
             self._restore(previous)
             raise
@@ -168,9 +277,10 @@ class KeychainKeyStore(KeyStore):
         # The file goes first: if the keychain then fails, the key is still
         # saved there, as the caller's error message says.
         self._file.remove(set(names))
-        for name in names:
-            if is_secret_name(name):
-                self._delete(name)
+        secret_names = [name for name in names if is_secret_name(name)]
+        for name in secret_names:
+            self._keychain.delete(name)
+        _update_tombstones(self._file, (), secret_names)
 
     def stored_in(self, environ: Mapping[str, str], names: Sequence[str]) -> StoreLocation | None:
         if self.source(environ, names) != "app store":
@@ -179,6 +289,59 @@ class KeychainKeyStore(KeyStore):
             return "file" if self.file_held_names(environ, names) else "keychain"
         except (OSError, ValueError):
             return None
+
+    def keychain_copies_may_remain(self) -> bool:
+        return bool(read_tombstones(self._file))
+
+    # --- startup ------------------------------------------------------------------
+
+    def load_into(
+        self,
+        environ: MutableMapping[str, str],
+        names: Iterable[str],
+        protected: Collection[str],
+    ) -> None:
+        """Load keychain keys into ``environ``; the file wins where it is newer.
+
+        A tombstoned item is deleted and never loaded. A file value that
+        differs from the keychain's was saved later (in file mode or by hand):
+        it stays in use and the keychain item is deleted, or tombstoned when
+        the delete fails. A file value equal to the keychain's is a leftover
+        duplicate: the file line goes.
+        """
+        tombstones = read_tombstones(self._file)
+        stale: set[str] = set()
+        gone: set[str] = set()
+        duplicates: set[str] = set()
+        for name in dict.fromkeys([*names, *sorted(tombstones)]):
+            if name in protected or not is_secret_name(name):
+                continue
+            try:
+                in_keychain = self._keychain.value(name)
+                if in_keychain is None:
+                    gone.add(name)
+                    continue
+                in_file = self._file.get(name)
+                if name in tombstones or (in_file is not None and in_file != in_keychain):
+                    try:
+                        self._keychain.delete(name)
+                    except KeychainUnavailableError:
+                        stale.add(name)
+                    else:
+                        gone.add(name)
+                    continue
+            except KeychainUnavailableError:
+                _LOGGER.warning("Reading a key from the keychain failed at startup")
+                continue
+            environ[name] = in_keychain
+            if in_file is not None:
+                duplicates.add(name)
+        try:
+            if duplicates:
+                self._file.remove(duplicates)
+            _update_tombstones(self._file, stale, gone)
+        except (OSError, ValueError) as error:
+            _LOGGER.warning("Tidying the protected file at startup failed (%s)", type(error).__name__)
 
     # --- moving a key out of the file ------------------------------------------
 
@@ -192,30 +355,6 @@ class KeychainKeyStore(KeyStore):
             if self.keychain_value(name) != value and self._file.get(name) == value:
                 held.append(name)
         return tuple(held)
-
-    def drop_file_copies(self, names: Collection[str]) -> tuple[str, ...]:
-        """Drop each file line whose value equals the keychain's; return the names that differ.
-
-        An equal copy is a duplicate this app left behind, so removing it loses
-        nothing. A different value (for example one typed into the file by
-        hand) is left alone: the keychain value is the one in use.
-        """
-        duplicates: set[str] = set()
-        differing: list[str] = []
-        for name in names:
-            if not is_secret_name(name):
-                continue
-            in_keychain = self.keychain_value(name)
-            in_file = self._file.get(name)
-            if in_keychain is None or in_file is None:
-                continue
-            if in_file == in_keychain:
-                duplicates.add(name)
-            else:
-                differing.append(name)
-        if duplicates:
-            self._file.remove(duplicates)
-        return tuple(differing)
 
     def move_to_keychain(self, names: Collection[str]) -> None:
         """Copy each file value into the keychain, read it back, then drop the file line.
@@ -233,6 +372,7 @@ class KeychainKeyStore(KeyStore):
         previous = self._write_verified(values)
         try:
             self._file.remove(set(values))
+            _update_tombstones(self._file, (), values)
         except (OSError, ValueError):
             self._restore(previous)
             raise
@@ -265,20 +405,37 @@ def keychain_service(environ: Mapping[str, str]) -> str:
     return service
 
 
-def _unusable_reason(backend: Any) -> str | None:
-    """Why ``backend`` cannot keep keys safely, or None when it can."""
-    from keyring.backends import chainer, fail, null
+def _is_approved(backend: Any, approved: Collection[str]) -> bool:
+    module = type(backend).__module__
+    return any(module == prefix or module.startswith(prefix + ".") for prefix in approved)
 
-    if isinstance(backend, fail.Keyring):
-        return "no keyring backend"
-    if isinstance(backend, null.Keyring):
-        return "the null keyring backend"
-    if isinstance(backend, chainer.ChainerBackend) and not chainer.ChainerBackend.backends:
-        return "a keyring chain with no usable backend"
-    if type(backend).__module__.startswith("keyrings.alt"):
-        # keyrings.alt keeps secrets in a plain or weakly encrypted file.
-        return "a file-based keyring backend"
-    return None
+
+def approved_backend(backend: Any, approved: Collection[str] = APPROVED_BACKEND_MODULES) -> Any | None:
+    """The approved OS backend to use directly, or None.
+
+    A keyring chain is unwrapped: its first approved member is used on its own,
+    so an unapproved member never sees a key.
+    """
+    from keyring.backends import chainer
+
+    if isinstance(backend, chainer.ChainerBackend):
+        return next((member for member in chainer.ChainerBackend.backends if _is_approved(member, approved)), None)
+    return backend if _is_approved(backend, approved) else None
+
+
+def _resolve_backend(backend: Any, approved: Collection[str]) -> Any | None:
+    """keyring's own backend (or ``backend``), vetted against ``approved``."""
+    try:
+        if backend is None:
+            import keyring
+
+            backend = keyring.get_keyring()
+        return approved_backend(backend, approved)
+    except Exception as error:
+        # ImportError when keyring is not installed; anything else is a broken
+        # keyring configuration. Either way the file still works.
+        _LOGGER.warning("No keychain: keyring could not start (%s)", type(error).__name__)
+        return None
 
 
 def _probe(backend: Any, service: str) -> bool:
@@ -304,6 +461,7 @@ def select_key_store(
     environ: Mapping[str, str],
     *,
     backend: Any = None,
+    approved: Collection[str] = APPROVED_BACKEND_MODULES,
 ) -> KeyStoreChoice:
     """Pick the store once at startup; ``backend`` replaces keyring's own in tests.
 
@@ -313,31 +471,23 @@ def select_key_store(
     mode = key_store_mode(environ)
     if mode == "env":
         return KeyStoreChoice(store=DotenvKeyStore(project_root), kind="environment", message=ENVIRONMENT_MESSAGE)
-    if mode == "file":
-        return file_choice(project_root, FILE_CHOSEN_MESSAGE)
     service = keychain_service(environ)
-    if backend is None:
-        try:
-            import keyring
-
-            backend = keyring.get_keyring()
-        except Exception as error:
-            # ImportError when keyring is not installed; anything else is a
-            # broken keyring configuration. Either way the file still works.
-            _LOGGER.warning("No keychain: keyring could not start (%s)", type(error).__name__)
-            return file_choice(project_root, FILE_FALLBACK_MESSAGE)
-    try:
-        reason = _unusable_reason(backend)
-    except ImportError:
-        reason = "keyring is not installed"
-    if reason is not None:
-        _LOGGER.warning("No keychain: %s; keys are saved in the protected file.", reason)
-        return file_choice(project_root, FILE_FALLBACK_MESSAGE)
-    if not _probe(backend, service):
+    member = _resolve_backend(backend, approved)
+    keychain = KeychainAccess(member, service) if member is not None else None
+    if mode == "file":
+        return KeyStoreChoice(
+            store=FileKeyStore(project_root, keychain=keychain), kind="file", message=FILE_CHOSEN_MESSAGE,
+        )
+    if member is None:
+        _LOGGER.warning("No keychain: no approved keyring backend; keys are saved in the protected file.")
+    elif not _probe(member, service):
         _LOGGER.warning("No keychain: a test item did not read back; keys are saved in the protected file.")
-        return file_choice(project_root, FILE_FALLBACK_MESSAGE)
-    store = KeychainKeyStore(backend, service=service, file_store=DotenvKeyStore(project_root))
-    return KeyStoreChoice(store=store, kind="keychain", message=KEYCHAIN_MESSAGE)
+    else:
+        store = KeychainKeyStore(member, service=service, file_store=DotenvKeyStore(project_root))
+        return KeyStoreChoice(store=store, kind="keychain", message=KEYCHAIN_MESSAGE)
+    return KeyStoreChoice(
+        store=FileKeyStore(project_root, keychain=keychain), kind="file", message=FILE_FALLBACK_MESSAGE,
+    )
 
 
 def startup_key_names(environ: Mapping[str, str]) -> tuple[str, ...]:
@@ -361,36 +511,13 @@ def load_keychain_keys(
 ) -> None:
     """Put the keychain's keys into ``environ``, so a restart keeps them.
 
-    A name in ``protected`` (set by the shell) is never overwritten. A keychain
-    key wins over a file or config/app.env value of the same name, as a .env
-    value wins over config/app.env. A file line equal to the keychain value
-    is a leftover duplicate and is removed, so a key is kept in one place.
+    A name in ``protected`` (set by the shell) is never overwritten. Otherwise
+    a keychain key wins over a config/app.env value; see
+    KeychainKeyStore.load_into for tombstones and newer file values.
     """
     store = choice.store
-    if not isinstance(store, KeychainKeyStore):
-        return
-    loaded: list[str] = []
-    for name in startup_key_names(environ):
-        if name in protected:
-            continue
-        try:
-            value = store.keychain_value(name)
-        except KeychainUnavailableError:
-            _LOGGER.warning("Reading a key from the keychain failed at startup")
-            continue
-        if value is not None:
-            environ[name] = value
-            loaded.append(name)
-    try:
-        differing = store.drop_file_copies(loaded)
-    except (OSError, ValueError) as error:
-        _LOGGER.warning("Removing a duplicate key from the protected file failed (%s)", type(error).__name__)
-        return
-    for name in differing:
-        _LOGGER.warning(
-            "The protected file holds a different %s than the keychain; the keychain copy is used.",
-            name,
-        )
+    if isinstance(store, KeychainKeyStore):
+        store.load_into(environ, startup_key_names(environ), protected)
 
 
 def open_key_store(
@@ -399,30 +526,39 @@ def open_key_store(
     protected: Collection[str],
     *,
     backend: Any = None,
+    approved: Collection[str] = APPROVED_BACKEND_MODULES,
 ) -> KeyStoreChoice:
     """Pick the store and load the keychain's keys: the one startup call."""
-    choice = select_key_store(project_root, environ, backend=backend)
+    choice = select_key_store(project_root, environ, backend=backend, approved=approved)
     load_keychain_keys(choice, environ, protected)
     return choice
 
 
 __all__ = [
+    "APPROVED_BACKEND_MODULES",
     "DEFAULT_KEYCHAIN_SERVICE",
     "ENVIRONMENT_MESSAGE",
     "FILE_CHOSEN_MESSAGE",
     "FILE_FALLBACK_MESSAGE",
     "FILE_MESSAGE",
+    "FileKeyStore",
     "KEYCHAIN_MESSAGE",
     "KEYCHAIN_SERVICE_ENV",
     "KeyStoreChoice",
+    "KeychainAccess",
     "KeychainKeyStore",
     "KeychainUnavailableError",
+    "STALE_KEYCHAIN_NOTICE",
     "StoreKind",
+    "TOMBSTONES_ENV",
+    "approved_backend",
     "file_choice",
     "is_secret_name",
     "keychain_service",
     "load_keychain_keys",
     "open_key_store",
+    "read_tombstones",
     "select_key_store",
     "startup_key_names",
+    "write_tombstones",
 ]

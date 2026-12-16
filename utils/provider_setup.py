@@ -214,6 +214,10 @@ class KeyStore(ABC):
         """
         return None
 
+    def keychain_copies_may_remain(self) -> bool:
+        """True when a keychain copy of a key could not be deleted and is ignored instead."""
+        return False
+
 
 class DotenvKeyStore(KeyStore):
     """The project .env file, rewritten atomically and owner-only (mode 600).

@@ -45,7 +45,7 @@ from utils.provider_setup import (
     verify_compatible_endpoint,
     web_setup_available,
 )
-from utils.keychain_store import ENVIRONMENT_MESSAGE, KeyStoreChoice, file_choice
+from utils.keychain_store import ENVIRONMENT_MESSAGE, STALE_KEYCHAIN_NOTICE, KeyStoreChoice, file_choice
 
 
 EXTRA_ORIGINS_ENV = "REPORT_AGENT_KEY_SCREEN_EXTRA_ORIGINS"
@@ -142,11 +142,22 @@ class ProviderSetupController:
     def _key_store_status(self) -> dict[str, Any]:
         """Where the app store is, in store-neutral words, and whether a key can move."""
         if not self.web_setup_available:
-            return {"kind": "environment", "message": ENVIRONMENT_MESSAGE, "keychain_available": False}
+            return {
+                "kind": "environment",
+                "message": ENVIRONMENT_MESSAGE,
+                "keychain_available": False,
+                "notice": None,
+            }
+        try:
+            stale = self._store.keychain_copies_may_remain()
+        except (OSError, ValueError):
+            stale = False
         return {
             "kind": self._key_store.kind,
             "message": self._key_store.message,
             "keychain_available": self._key_store.keychain_available,
+            # Set when a keychain copy could not be deleted: it is ignored.
+            "notice": STALE_KEYCHAIN_NOTICE if stale else None,
         }
 
     def _compatible_status(self) -> dict[str, Any]:
