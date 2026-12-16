@@ -1787,10 +1787,12 @@ KEYLIKE_BODY = f"region eu-west-9 not allowed for key {FAKE_KEY}".encode()
         (FakeLeasePlug(504), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
         (FakeLeasePlug(error=httpx.ConnectError(f"refused {FAKE_KEY}")), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
         (FakeLeasePlug(error=httpx.ReadTimeout(f"slow {FAKE_KEY}")), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
+        # a transport that fails another way, with the key in its text
+        (FakeLeasePlug(error=RuntimeError(f"boom {FAKE_KEY}")), 502, "PLUG_UNREACHABLE: the upload plug could not be reached"),
     ],
     ids=[
         "401", "403", "409", "422-region", "400", "404", "200-not-204", "redirect-not-followed",
-        "500", "502", "503", "504", "connect-error", "timeout",
+        "500", "502", "503", "504", "connect-error", "timeout", "other-error",
     ],
 )
 def test_lease_plug_answers_map_to_fixed_codes(caplog, plug, status, detail) -> None:
@@ -1922,8 +1924,13 @@ def test_release_sends_a_bare_delete_and_is_idempotent() -> None:
 
 @pytest.mark.parametrize(
     "plug",
-    [FakeLeasePlug(500, body=KEYLIKE_BODY), FakeLeasePlug(409), FakeLeasePlug(error=httpx.ConnectError("down"))],
-    ids=["500", "409", "unreachable"],
+    [
+        FakeLeasePlug(500, body=KEYLIKE_BODY),
+        FakeLeasePlug(409),
+        FakeLeasePlug(error=httpx.ConnectError("down")),
+        FakeLeasePlug(error=RuntimeError("boom")),
+    ],
+    ids=["500", "409", "unreachable", "other-error"],
 )
 def test_release_never_fails_the_page_and_logs_one_line_without_ids(caplog, plug) -> None:
     caplog.set_level(logging.DEBUG, logger="api.server")

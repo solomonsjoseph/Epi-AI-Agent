@@ -340,9 +340,10 @@ def _lease_request(
                 content=content,
             ) as response:
                 status = response.status_code
-    except httpx.HTTPError:
-        # Raised below, outside this block: an httpx error holds the request, and the
-        # request body holds the key, so it must not even be the new error's context.
+    except Exception:
+        # Any failure, not only httpx's: a transport or client library may put the request,
+        # and so the key, in its error. Raised below, outside this block, so that error is
+        # not even the new error's context.
         status = None
     if status is None:
         raise UploadPlugError("PLUG_UNREACHABLE", "the upload plug could not be reached")
