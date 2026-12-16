@@ -888,6 +888,46 @@ def test_passed_files_download_refuses_a_path_for_a_thread(tmp_path, thread: str
     assert (response.status_code, response.json()["detail"]) == (404, detail)
 
 
+# The guards the download stands on, called directly: a route test answers 404 either way, since a
+# store miss is also a 404.
+@pytest.mark.parametrize(
+    "attachment_id",
+    ["../x", "attachment-" + "0" * 32 + "/../../x", "../../threads/thread-2/attachments/attachment-" + "0" * 32, "ATTACHMENT-" + "0" * 32],
+)
+def test_store_refuses_a_path_for_an_attachment_id_before_reading(tmp_path, monkeypatch, attachment_id: str) -> None:
+    import pathlib
+
+    from utils.user_storage import UserStorageLayout
+
+    store = LocalAttachmentStore(tmp_path)
+    scope = UserStorageLayout(tmp_path).thread("someone", THREAD_ID)
+    reads: list[str] = []
+    real_read = pathlib.Path.read_text
+    monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: reads.append(str(self)) or real_read(self, *a, **k))
+    with pytest.raises(AttachmentError) as found:
+        store.require(scope, attachment_id)
+    assert found.value.code == "ATTACHMENT_NOT_FOUND"
+    assert reads == []  # refused by the id pattern, not by a missing file
+
+
+@pytest.mark.parametrize("thread_id", ["..", ".", "a/b", "a\\b", "a\x00b", " ", ""])
+def test_storage_layout_refuses_a_path_for_a_thread_id(tmp_path, thread_id: str) -> None:
+    from utils.user_storage import UserStorageLayout
+
+    with pytest.raises(ValueError, match="^thread_id must be one safe path component$"):
+        UserStorageLayout(tmp_path).thread("someone", thread_id)
+
+
+def test_passed_files_download_refuses_names_that_differ_only_in_case(tmp_path) -> None:
+    runtime, client, _ids = _pulled(tmp_path)
+    upper = _staged_ids(runtime, ["Visits.csv"])
+    lower = _staged_ids(runtime, ["visits.csv"])  # a second delivery: staging checks each delivery alone
+    response = _passed(client, upper + lower)
+    assert response.status_code == 409
+    assert response.json()["detail"].startswith("PASSED_FILES_NAME_CLASH:")
+    assert _passed(client, upper).status_code == 200
+
+
 @pytest.mark.parametrize(
     "name, plain",
     [
